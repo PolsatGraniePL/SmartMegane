@@ -98,7 +98,7 @@ class SignalDefinitionsTest {
             state.number(SignalDefinitions.fuelUsedSinceStart),
             0.000_000_1,
         )
-        assertEquals(0x72.toDouble(), state.number(SignalDefinitions.fuelLevelRaw), 0.0)
+        assertEquals(0x72.toDouble(), state.number(SignalDefinitions.engineStatusByte5Raw), 0.0)
     }
 
     @Test

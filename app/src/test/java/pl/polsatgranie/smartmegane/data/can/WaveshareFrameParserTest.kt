@@ -93,6 +93,17 @@ class WaveshareFrameParserTest {
         assertTrue(parser.append(remoteFrame).isEmpty())
     }
 
+    @Test
+    fun timestampsOnlyTheBytesActuallyReadFromAReusedUsbBuffer() {
+        val parser = WaveshareFrameParser(clockMs = { 1000L })
+        val buffer = OFFICIAL_STANDARD_FRAME + OFFICIAL_STANDARD_FRAME
+
+        val frames = parser.append(buffer, length = OFFICIAL_STANDARD_FRAME.size, timestampMs = 42L)
+
+        assertEquals(42L, frames.single().timestampMs)
+        assertTrue(parser.append(buffer, length = 0, timestampMs = 43L).isEmpty())
+    }
+
     private companion object {
         // AA 55 | packet | standard | data | ID 0x123 (little-endian) | DLC | data | reserved | sum.
         val OFFICIAL_STANDARD_FRAME = byteArrayOf(

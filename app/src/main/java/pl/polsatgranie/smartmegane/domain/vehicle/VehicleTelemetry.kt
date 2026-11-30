@@ -40,8 +40,7 @@ data class VehicleState(
     val kinematicsSampleTimestampMs: Long? = null,
     val fuelLevelPercent: Int = 0,
     val fuelLevelEstimatedPercent: Float? = null,
-    val fuelLevelRaw: Int? = null,
-    val isFuelLevelSignalAvailable: Boolean = false,
+    val fuelLevelEstimatedLiters: Double? = null,
     val coolantTemperatureCelsius: Int = 0,
     val isCoolantTemperatureSignalAvailable: Boolean = false,
     val outsideTemperatureCelsius: Int? = null,
@@ -122,6 +121,7 @@ data class VehicleState(
     val steeringWheelAngleDegrees: Float? = null,
     val steeringWheelAngularVelocityRaw: Int? = null,
     val wiperMode: WiperMode = WiperMode.OFF,
+    val isWiperModeSignalAvailable: Boolean = false,
 )
 
 enum class IndicatorSeverity {

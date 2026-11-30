@@ -1,12 +1,12 @@
 package pl.polsatgranie.smartmegane.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -17,9 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -44,13 +42,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +81,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
@@ -87,13 +94,11 @@ import pl.polsatgranie.smartmegane.domain.vehicle.IndicatorSeverity
 import pl.polsatgranie.smartmegane.domain.vehicle.GearGuidance
 import pl.polsatgranie.smartmegane.domain.vehicle.RpmSuitabilityState
 import pl.polsatgranie.smartmegane.domain.vehicle.RpmSuitabilityZone
-import pl.polsatgranie.smartmegane.domain.vehicle.AntiStallGuidance
-import pl.polsatgranie.smartmegane.domain.vehicle.AntiStallStatus
 import pl.polsatgranie.smartmegane.domain.vehicle.AutoDisplayMode
 import pl.polsatgranie.smartmegane.domain.vehicle.ShiftDirection
 import pl.polsatgranie.smartmegane.domain.vehicle.VehicleIndicator
-import pl.polsatgranie.smartmegane.domain.vehicle.VehiclePowerState
 import pl.polsatgranie.smartmegane.domain.vehicle.VehicleState
+import pl.polsatgranie.smartmegane.domain.vehicle.FuelLevelEstimator
 import pl.polsatgranie.smartmegane.domain.vehicle.ParkingSlopeGuidance
 import pl.polsatgranie.smartmegane.domain.vehicle.ParkingSlopeLevel
 import pl.polsatgranie.smartmegane.domain.vehicle.WiperMode
@@ -108,11 +113,11 @@ import pl.polsatgranie.smartmegane.domain.vehicle.hasNonCriticalWarning
 import pl.polsatgranie.smartmegane.domain.vehicle.isActive
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -124,12 +129,12 @@ private val Amber = Color(0xFFD99A38)
 private val Red = Color(0xFFE64B58)
 private val Blue = Color(0xFF4A91DC)
 private const val STEERING_VISIBILITY_TIMEOUT_MS = 5_000L
-private const val STEERING_DISPLAY_STEP_DEGREES = 0.5f
+private const val STEERING_MOVEMENT_THRESHOLD_DEGREES = 0.5f
 private const val MAX_STEERING_WHEEL_ANGLE_DEGREES = 576f
 private const val MAX_ROAD_WHEEL_ANGLE_DEGREES = 32f
 private const val TAB_TITLE_VISIBLE_MS = 1_800L
 private const val STALK_MULTI_CLICK_SETTLE_MS = 420L
-private const val FUEL_TANK_CAPACITY_LITERS = 60.0
+private val ClockTimeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 private enum class DashboardTab(val title: String) {
     AUTOMATIC("Auto"),
@@ -154,6 +159,7 @@ fun CockpitScreen(
     lastTripSummary: TripSummary?,
     autoDisplayMode: AutoDisplayMode,
     connectionState: UsbConnectionState,
+    onSetFuelLevel: (Double) -> Unit,
     onReconnect: () -> Unit,
     onLaunchAssistant: () -> Unit,
     onLaunchMapsSplitScreen: () -> Unit,
@@ -233,7 +239,7 @@ fun CockpitScreen(
             leftTurnPulse = leftTurnPulse,
             rightTurnPulse = rightTurnPulse,
         )
-        RpmSuitabilityRail(
+        RpmZoneWheel(
             state = rpmSuitability,
             gearGuidance = gearGuidance,
             showRpmValue = selectedTab == DashboardTab.VEHICLE,
@@ -312,6 +318,7 @@ fun CockpitScreen(
                     signalState = signalState,
                     phoneOrientation = phoneOrientation,
                     connectionState = connectionState,
+                    onSetFuelLevel = onSetFuelLevel,
                     uiScale = uiScale,
                 )
             }
@@ -392,10 +399,48 @@ private fun TopSignalStrip(
     rightPulse: Float,
     uiScale: Float,
 ) {
-    Row(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .height((36f * uiScale).dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val clockRoom = (46f * uiScale).dp
+        val signalWidth = (maxWidth - clockRoom).coerceAtLeast(0.dp)
+        val signalScale = min(uiScale, signalWidth.value / (7f * 29f + 6f * 9f))
+        SignalIcons(
+            state = state,
+            leftPulse = leftPulse,
+            rightPulse = rightPulse,
+            uiScale = signalScale,
+            modifier = Modifier.width(signalWidth),
+        )
+        DashboardClock(uiScale, Modifier.align(Alignment.CenterEnd))
+    }
+}
+
+@Composable
+private fun DashboardClock(uiScale: Float, modifier: Modifier = Modifier) {
+    val time by produceState(initialValue = LocalTime.now()) {
+        while (true) {
+            val now = LocalTime.now()
+            value = now
+            delay(60_000L - now.second * 1_000L - now.nano / 1_000_000L)
+        }
+    }
+    TelemetryText(time.format(ClockTimeFormat), uiScale, modifier)
+}
+
+@Composable
+private fun SignalIcons(
+    state: VehicleState,
+    leftPulse: Float,
+    rightPulse: Float,
+    uiScale: Float,
+    modifier: Modifier,
+) {
+    Row(
+        modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(
             (9f * uiScale).dp,
             Alignment.CenterHorizontally,
@@ -516,6 +561,7 @@ private fun DashboardTabContent(
     signalState: SignalState,
     phoneOrientation: PhoneOrientation,
     connectionState: UsbConnectionState,
+    onSetFuelLevel: (Double) -> Unit,
     uiScale: Float,
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -546,7 +592,7 @@ private fun DashboardTabContent(
 
                 DashboardTab.SPEED ->
                     SpeedValueReadout(
-                        speedKph = state.speedKph,
+                        state = state,
                         uiScale = uiScale,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -555,6 +601,7 @@ private fun DashboardTabContent(
                     FuelReadout(
                         state = state,
                         trip = currentTrip,
+                        onSetFuelLevel = onSetFuelLevel,
                         uiScale = uiScale,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -679,15 +726,9 @@ private fun VehicleDetailReadout(
         contentAlignment = Alignment.Center,
         modifier = modifier.padding(horizontal = (5f * uiScale).dp),
     ) {
-        VehiclePowerHalo(
-            powerState = state.powerState,
-            modifier = Modifier
-                .fillMaxHeight(0.92f)
-                .aspectRatio(0.72f),
-        )
         VehicleStatusSymbol(
             state = state,
-            forceSteeringGuide = true,
+            showSteeringGuide = state.steeringWheelAngleDegrees != null,
             modifier = Modifier
                 .fillMaxHeight(0.88f)
                 .aspectRatio(0.55f),
@@ -698,39 +739,6 @@ private fun VehicleDetailReadout(
             modifier = Modifier
                 .fillMaxHeight(0.92f)
                 .aspectRatio(0.72f),
-        )
-    }
-}
-
-@Composable
-private fun VehiclePowerHalo(
-    powerState: VehiclePowerState,
-    modifier: Modifier = Modifier,
-) {
-    val tint = when (powerState) {
-        VehiclePowerState.OFF -> Muted
-        VehiclePowerState.CAN_AWAKE -> Blue
-        VehiclePowerState.IGNITION_ON -> Amber
-        VehiclePowerState.ENGINE_RUNNING -> Green
-    }
-    val targetAlpha = when (powerState) {
-        VehiclePowerState.OFF -> 0.08f
-        VehiclePowerState.CAN_AWAKE -> 0.14f
-        VehiclePowerState.IGNITION_ON -> 0.18f
-        VehiclePowerState.ENGINE_RUNNING -> 0.22f
-    }
-    val alpha by animateFloatAsState(
-        targetValue = targetAlpha,
-        animationSpec = tween(420),
-        label = "vehiclePowerHalo",
-    )
-    Canvas(modifier) {
-        drawOval(
-            brush = Brush.radialGradient(
-                listOf(tint.copy(alpha = alpha), Color.Transparent),
-                center = center,
-                radius = size.maxDimension * 0.58f,
-            ),
         )
     }
 }
@@ -827,22 +835,27 @@ private fun parkingSlopeTint(level: ParkingSlopeLevel): Color = when (level) {
 
 @Composable
 private fun SpeedValueReadout(
-    speedKph: Int,
+    state: VehicleState,
     uiScale: Float,
     modifier: Modifier = Modifier,
 ) {
-    val displayedSpeed by animateIntAsState(
-        targetValue = speedKph,
-        animationSpec = tween(60),
-        label = "forcedSpeed",
-    )
+    val displayedSpeed = state.speedKph
+        .takeIf { state.isSpeedSignalAvailable }
+        ?.let { speed ->
+            val precise = state.speedKphPrecise
+            if (speed == 0 && precise != null && precise > 0.15) {
+                String.format(Locale.getDefault(), "%.1f", precise)
+            } else {
+                speed.toString()
+            }
+        } ?: "—"
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier,
     ) {
         Text(
-            text = displayedSpeed.toString(),
+            text = displayedSpeed,
             style = TextStyle(
                 brush = Brush.verticalGradient(
                     listOf(
@@ -1044,6 +1057,7 @@ private fun BodyReadout(
     ) {
         VehicleStatusSymbol(
             state = state,
+            showSteeringGuide = false,
             modifier = Modifier
                 .fillMaxHeight(0.80f)
                 .aspectRatio(0.55f),
@@ -1204,11 +1218,17 @@ private fun TripReadout(
 private fun FuelReadout(
     state: VehicleState,
     trip: TripLiveStats,
+    onSetFuelLevel: (Double) -> Unit,
     uiScale: Float,
     modifier: Modifier = Modifier,
 ) {
-    val estimatedLiters =
-        state.fuelLevelEstimatedPercent?.let { it / 100.0 * FUEL_TANK_CAPACITY_LITERS }
+    var editingFuel by rememberSaveable { mutableStateOf(false) }
+    val estimatedLiters = state.fuelLevelEstimatedLiters
+    val fuelTint = when {
+        estimatedLiters == null -> Muted
+        estimatedLiters <= FuelLevelEstimator.RESERVE_LITERS -> Red
+        else -> Amber
+    }
     val estimatedRangeKm = if (estimatedLiters != null &&
         trip.averageConsumptionLitersPer100Km != null &&
         trip.averageConsumptionLitersPer100Km > 0.1
@@ -1221,24 +1241,23 @@ private fun FuelReadout(
         modifier = modifier.padding(horizontal = (9f * uiScale).dp),
     ) {
         Text(
-            text = state.fuelLevelEstimatedPercent?.let { "${it.roundToInt()}%" } ?: "—",
-            color = Amber,
+            text = state.fuelLevelEstimatedPercent?.let { "≈${it.roundToInt()}%" } ?: "—",
+            color = fuelTint,
             fontSize = (38f * uiScale).sp,
             lineHeight = (40f * uiScale).sp,
             fontWeight = FontWeight.Light,
             style = TextStyle(fontFeatureSettings = "tnum"),
         )
         Text(
-            text = estimatedLiters?.let { "${formatOneDecimal(it)} Z 60,0 L" }
-                ?: "POZIOM NIEDOSTĘPNY",
-            color = Muted.copy(alpha = 0.58f),
-            fontSize = (7f * uiScale).sp,
-            letterSpacing = (1f * uiScale).sp,
+            text = estimatedLiters?.let { "Około ${formatOneDecimal(it)} l" }
+                ?: "Ustaw ilość paliwa po tankowaniu",
+            color = Muted,
+            fontSize = (10f * uiScale).sp,
         )
         Spacer(Modifier.height((8f * uiScale).dp))
         ThinLevelBar(
-            progress = state.fuelLevelEstimatedPercent?.div(100f) ?: 0f,
-            tint = if ((state.fuelLevelEstimatedPercent ?: 0f) <= 15f) Red else Amber,
+            progress = state.fuelLevelEstimatedPercent?.div(100f),
+            tint = fuelTint,
             modifier = Modifier.fillMaxWidth(0.82f),
         )
         Spacer(Modifier.height((11f * uiScale).dp))
@@ -1247,7 +1266,7 @@ private fun FuelReadout(
             horizontalArrangement = Arrangement.SpaceAround,
         ) {
             DetailMetric(
-                "CHWILOWE / H",
+                "CHWILOWE",
                 trip.instantConsumptionLitersPer100Km
                     ?.let { "${formatOneDecimal(it)} l/100" }
                     ?: trip.instantFuelLitersPerHour
@@ -1272,19 +1291,73 @@ private fun FuelReadout(
             )
         }
         Spacer(Modifier.height((8f * uiScale).dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             DetailMetric("ZUŻYTE", "${formatThreeDecimals(trip.fuelUsedLiters)} L", Ink, uiScale)
-            DetailMetric(
-                "OD STARTU",
-                if (trip.startFuelPercent != null && trip.currentFuelPercent != null) {
-                    "-${formatOneDecimal((trip.startFuelPercent - trip.currentFuelPercent).coerceAtLeast(0f).toDouble())}%"
-                } else "—",
-                Muted,
-                uiScale,
-            )
-            DetailMetric("RAW", state.fuelLevelRaw?.toString() ?: "—", Muted, uiScale)
+            TextButton(onClick = { editingFuel = true }) {
+                Text("Ustaw stan zbiornika", fontSize = (12f * uiScale).sp)
+            }
         }
     }
+    if (editingFuel) {
+        FuelLevelDialog(
+            onDismiss = { editingFuel = false },
+            onSetFuelLevel = {
+                onSetFuelLevel(it)
+                editingFuel = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun FuelLevelDialog(
+    onDismiss: () -> Unit,
+    onSetFuelLevel: (Double) -> Unit,
+) {
+    var input by rememberSaveable { mutableStateOf("") }
+    val liters = input.trim().replace(',', '.').toDoubleOrNull()
+    val validLiters = liters?.takeIf { it in 0.0..FuelLevelEstimator.TANK_CAPACITY_LITERS }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Stan zbiornika") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                Text("Podaj ilość paliwa w zbiorniku. Szacunek uwzględnia zużycie podczas jazdy z podłączonym adapterem.")
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("Litry w zbiorniku (0–60)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { validLiters?.let(onSetFuelLevel) }),
+                    isError = input.isNotBlank() && validLiters == null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(onClick = { onSetFuelLevel(FuelLevelEstimator.TANK_CAPACITY_LITERS) }) {
+                    Text("Zatankowano do pełna")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { validLiters?.let(onSetFuelLevel) },
+                enabled = validLiters != null,
+            ) {
+                Text("Zapisz")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Anuluj") } },
+    )
 }
 
 @Composable
@@ -1494,6 +1567,7 @@ private fun polishSignalValue(value: SignalValue): String = when (value) {
 private fun polishDiagnosticValue(value: Any?): String = when (value) {
     null -> "brak"
     is Boolean -> if (value) "tak" else "nie"
+    is RpmSuitabilityZone -> value.label
     is Enum<*> -> polishEnumValue(value.name)
     is IntRange -> "${value.first}–${value.last}"
     is Float -> String.format(Locale("pl", "PL"), "%.2f", value)
@@ -1519,11 +1593,6 @@ private fun polishEnumValue(value: String): String = when (value.uppercase(Local
     "AMBIGUOUS" -> "niejednoznaczny"
     "SIGNAL_UNAVAILABLE", "UNAVAILABLE" -> "sygnał niedostępny"
     "REVERSE" -> "wsteczny"
-    "TOO_LOW" -> "za nisko"
-    "LOW_MARGIN" -> "dolna granica"
-    "OPTIMAL" -> "optymalnie"
-    "HIGH_MARGIN" -> "górna granica"
-    "TOO_HIGH" -> "za wysoko"
     "FLAT" -> "płasko"
     "GEAR_RECOMMENDED" -> "zalecany bieg"
     "STEEP" -> "duże nachylenie"
@@ -1566,6 +1635,8 @@ private val diagnosticLabelOverrides = mapOf(
     "status" to "Stan oszacowania",
     "confidence" to "Pewność",
     "currentRpm" to "Aktualne obroty",
+    "shiftStartRpm" to "Próg strefy zmiany biegu",
+    "highStartRpm" to "Próg wysokich obrotów",
     "zone" to "Strefa obrotów",
 )
 
@@ -1871,10 +1942,7 @@ private fun PrimaryReadout(
     uiScale: Float,
     modifier: Modifier = Modifier,
 ) {
-    val steeringSample = state.steeringWheelAngleDegrees?.let {
-        (it / STEERING_DISPLAY_STEP_DEGREES).roundToInt() * STEERING_DISPLAY_STEP_DEGREES
-    }
-    val showParkingAxes = rememberSteeringActivity(steeringSample, forceVisible = false)
+    val showParkingAxes = rememberSteeringActivity(state.steeringWheelAngleDegrees)
     var recentSummary by remember(lastTripSummary?.id) { mutableStateOf(false) }
     LaunchedEffect(lastTripSummary?.id) {
         val remainingMs = lastTripSummary?.let {
@@ -1897,10 +1965,7 @@ private fun PrimaryReadout(
                 else -> 0
             },
             transitionSpec = {
-                (fadeIn(tween(210)) + scaleIn(tween(230), initialScale = 0.97f))
-                    .togetherWith(
-                        fadeOut(tween(160)) + scaleOut(tween(170), targetScale = 1.02f),
-                    )
+                fadeIn(tween(140)).togetherWith(fadeOut(tween(120)))
             },
             contentAlignment = Alignment.Center,
             label = "primaryReadout",
@@ -1912,14 +1977,9 @@ private fun PrimaryReadout(
                     modifier = Modifier.fillMaxSize(),
                 )
                 1 -> Box(contentAlignment = Alignment.Center) {
-                    VehiclePowerHalo(
-                        powerState = state.powerState,
-                        modifier = Modifier
-                            .fillMaxHeight(0.95f)
-                            .aspectRatio(0.72f),
-                    )
                     VehicleStatusSymbol(
                         state = state,
+                        showSteeringGuide = showParkingAxes,
                         modifier = Modifier
                             .fillMaxHeight(0.91f)
                             .aspectRatio(0.55f),
@@ -1935,7 +1995,7 @@ private fun PrimaryReadout(
                     }
                 }
                 else -> SpeedValueReadout(
-                    speedKph = state.speedKph,
+                    state = state,
                     uiScale = uiScale,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1945,37 +2005,36 @@ private fun PrimaryReadout(
 }
 
 @Composable
-private fun rememberSteeringActivity(
-    steeringSample: Float?,
-    forceVisible: Boolean,
-): Boolean {
-    var previousSample by remember { mutableStateOf<Float?>(null) }
-    var visible by remember { mutableStateOf(forceVisible && steeringSample != null) }
-    LaunchedEffect(steeringSample, forceVisible) {
+private fun rememberSteeringActivity(steeringSample: Float?): Boolean {
+    var referenceAngle by remember { mutableStateOf<Float?>(null) }
+    var movementTime by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(steeringSample) {
         if (steeringSample == null) {
-            visible = false
-            previousSample = null
+            movementTime = null
+            referenceAngle = null
             return@LaunchedEffect
         }
-        val moved = previousSample?.let {
-            abs(steeringSample - it) >= STEERING_DISPLAY_STEP_DEGREES
-        } == true
-        previousSample = steeringSample
-        if (forceVisible) {
-            visible = true
-        } else if (moved) {
-            visible = true
-            delay(STEERING_VISIBILITY_TIMEOUT_MS)
-            visible = false
+        val reference = referenceAngle
+        if (reference == null) {
+            referenceAngle = steeringSample
+        } else if (abs(steeringSample - reference) >= STEERING_MOVEMENT_THRESHOLD_DEGREES) {
+            referenceAngle = steeringSample
+            movementTime = SystemClock.elapsedRealtime()
         }
     }
-    return visible
+    LaunchedEffect(movementTime) {
+        if (movementTime != null) {
+            delay(STEERING_VISIBILITY_TIMEOUT_MS)
+            movementTime = null
+        }
+    }
+    return steeringSample != null && movementTime != null
 }
 
 @Composable
 private fun VehicleStatusSymbol(
     state: VehicleState,
-    forceSteeringGuide: Boolean = false,
+    showSteeringGuide: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val doorAnimation = spring<Float>(
@@ -2032,41 +2091,14 @@ private fun VehicleStatusSymbol(
         label = "rearRightWindow",
     )
 
-    val steeringSample = state.steeringWheelAngleDegrees
-        ?.let {
-            (it / STEERING_DISPLAY_STEP_DEGREES).roundToInt() *
-                STEERING_DISPLAY_STEP_DEGREES
-        }
-    var displayedSteeringAngle by remember {
-        mutableStateOf(steeringSample ?: 0f)
-    }
-    LaunchedEffect(steeringSample) {
-        if (steeringSample != null) displayedSteeringAngle = steeringSample
-    }
-    val showSteeringGuide = rememberSteeringActivity(
-        steeringSample = steeringSample,
-        forceVisible = forceSteeringGuide,
-    )
     val steeringGuideAlpha by animateFloatAsState(
         targetValue = if (showSteeringGuide) 1f else 0f,
-        animationSpec = tween(300),
+        animationSpec = tween(if (showSteeringGuide) 60 else 140),
         label = "steeringGuideAlpha",
     )
-    val roadWheelAngle by animateFloatAsState(
-        targetValue = (
-            displayedSteeringAngle /
-                MAX_STEERING_WHEEL_ANGLE_DEGREES *
-                MAX_ROAD_WHEEL_ANGLE_DEGREES
-            ).coerceIn(
-            -MAX_ROAD_WHEEL_ANGLE_DEGREES,
-            MAX_ROAD_WHEEL_ANGLE_DEGREES,
-        ),
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = 700f,
-        ),
-        label = "roadWheelAngle",
-    )
+    val roadWheelAngle = ((state.steeringWheelAngleDegrees ?: 0f) /
+        MAX_STEERING_WHEEL_ANGLE_DEGREES * MAX_ROAD_WHEEL_ANGLE_DEGREES)
+        .coerceIn(-MAX_ROAD_WHEEL_ANGLE_DEGREES, MAX_ROAD_WHEEL_ANGLE_DEGREES)
 
     Canvas(
         modifier = modifier.semantics {
@@ -2077,14 +2109,6 @@ private fun VehicleStatusSymbol(
         val sy = size.height / 184f
         val line = min(sx, sy)
         fun p(x: Float, y: Float) = Offset(x * sx, (y + 9f) * sy)
-
-        drawOval(
-            brush = Brush.radialGradient(
-                listOf(Color.Black.copy(alpha = 0.44f), Color.Transparent),
-            ),
-            topLeft = p(8f, 149f),
-            size = Size(84f * sx, 17f * sy),
-        )
 
         if (steeringGuideAlpha > 0.001f) {
             val steeringStrength =
@@ -2726,12 +2750,12 @@ private fun WarningTray(
     uiScale: Float,
 ) {
     val activeIndicators = VehicleIndicator.entries
-        .filterNot { it == VehicleIndicator.WIPERS }
         .filter {
             it.severity != IndicatorSeverity.INFORMATION ||
                 it == VehicleIndicator.UNLOCKED ||
                 it == VehicleIndicator.HAZARD ||
-                it == VehicleIndicator.REAR_DEFROST
+                it == VehicleIndicator.REAR_DEFROST ||
+                it == VehicleIndicator.WIPERS
         }
         .sortedBy { it.severity.ordinal }
         .filter(state::isActive)
@@ -2885,7 +2909,7 @@ private fun WiperStatusSymbol(
             .semantics {
                 contentDescription = when (mode) {
                     WiperMode.INTERMITTENT -> "Wycieraczki: tryb przerywany"
-                    WiperMode.LOW -> "Wycieraczki: bieg wolny"
+                    WiperMode.LOW -> "Wycieraczki: pojedyncze przetarcie lub bieg wolny"
                     WiperMode.HIGH -> "Wycieraczki: bieg szybki"
                     WiperMode.OFF -> "Wycieraczki wyłączone"
                 }
@@ -2983,26 +3007,18 @@ private fun BottomTelemetry(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
+            TelemetryText(
                 text = state.outsideTemperatureCelsius
                     ?.let { "$it°C" }
                     ?: "—",
-                color = Ink.copy(alpha = 0.38f),
-                fontSize = (9.5f * uiScale).sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = (0.35f * uiScale).sp,
-                style = TextStyle(fontFeatureSettings = "tnum"),
+                uiScale = uiScale,
             )
-            Text(
+            TelemetryText(
                 text = state.odometerKm
                     .takeIf { state.isOdometerSignalAvailable }
                     ?.let { "${formatOdometer(it)} km" }
                     ?: "—",
-                color = Ink.copy(alpha = 0.38f),
-                fontSize = (9.5f * uiScale).sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = (0.35f * uiScale).sp,
-                style = TextStyle(fontFeatureSettings = "tnum"),
+                uiScale = uiScale,
             )
         }
         Spacer(Modifier.height((6f * uiScale).dp))
@@ -3011,19 +3027,19 @@ private fun BottomTelemetry(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TelemetryLevelBar(
-                progress = state.fuelLevelPercent / 100f,
-                tint = if (state.fuelLevelPercent <= 15) Red else Amber,
+                progress = state.fuelLevelEstimatedPercent?.div(100f),
+                tint = if (
+                    state.fuelLevelEstimatedLiters?.let { it <= FuelLevelEstimator.RESERVE_LITERS } == true
+                ) Red else Amber,
                 label = if (showPreciseValues) {
-                    state.fuelLevelEstimatedPercent?.let {
-                        "${(it / 100f * FUEL_TANK_CAPACITY_LITERS).roundToInt()} / 60 L"
-                    }
+                    state.fuelLevelEstimatedLiters?.let { "≈${it.roundToInt()} l" } ?: "—"
                 } else null,
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width((7f * uiScale).dp))
             IndicatorSymbol(
                 VehicleIndicator.LOW_FUEL,
-                Amber.copy(alpha = 0.90f),
+                if (state.fuelLevelEstimatedLiters == null) Muted else Amber,
                 Modifier.size((17f * uiScale).dp),
             )
             Spacer(Modifier.width((20f * uiScale).dp))
@@ -3053,8 +3069,21 @@ private fun BottomTelemetry(
 }
 
 @Composable
+private fun TelemetryText(text: String, uiScale: Float, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = Ink.copy(alpha = 0.38f),
+        fontSize = (9.5f * uiScale).sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = (0.35f * uiScale).sp,
+        style = TextStyle(fontFeatureSettings = "tnum"),
+        modifier = modifier,
+    )
+}
+
+@Composable
 private fun TelemetryLevelBar(
-    progress: Float,
+    progress: Float?,
     tint: Color,
     label: String?,
     modifier: Modifier = Modifier,
@@ -3087,12 +3116,13 @@ private fun TelemetryLevelBar(
 
 @Composable
 private fun ThinLevelBar(
-    progress: Float,
+    progress: Float?,
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
+    val currentProgress = progress?.coerceIn(0f, 1f)
     val animatedProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
+        targetValue = currentProgress ?: 0f,
         animationSpec = tween(520),
         label = "level",
     )
@@ -3100,7 +3130,9 @@ private fun ThinLevelBar(
         modifier = modifier
             .height(7.dp)
             .semantics {
-                contentDescription = "Poziom ${(animatedProgress * 100).toInt()} procent"
+                contentDescription = currentProgress
+                    ?.let { "Poziom ${(it * 100).roundToInt()} procent" }
+                    ?: "Brak odczytu poziomu"
             },
     ) {
         val trackHeight = 4.dp.toPx()
@@ -3184,490 +3216,169 @@ private fun UsbStatusDot(
 }
 
 @Composable
-private fun GearRecommendationReadout(
+private fun GearReadout(
     guidance: GearGuidance,
     uiScale: Float,
     modifier: Modifier = Modifier,
 ) {
-    var lastConfirmedGear by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(guidance.displayGear) {
-        guidance.displayGear?.let { lastConfirmedGear = it }
+    val gear = when (guidance.estimate.status) {
+        GearEstimateStatus.REVERSE -> "R"
+        GearEstimateStatus.COUPLED -> guidance.estimate.forwardGear?.toString() ?: "—"
+        else -> "—"
     }
-    val displayedGear = guidance.displayGear ?: lastConfirmedGear ?: "—"
-    val displayedDirection = guidance.shiftDirection
-    val arrowPresence by animateFloatAsState(
-        targetValue =
-            if (guidance.shiftDirection == ShiftDirection.NONE) 0f else 1f,
-        animationSpec = if (guidance.shiftDirection == ShiftDirection.NONE) {
-            tween(100)
-        } else {
-            spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium,
-            )
-        },
-        label = "gearArrowPresence",
-    )
-    AnimatedVisibility(
-        visible = displayedGear != "—",
-        enter = fadeIn(tween(150)) + scaleIn(tween(170), initialScale = 0.92f),
-        exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.96f),
+    val target = guidance.preferredGear?.let {
+        when (guidance.shiftDirection) {
+            ShiftDirection.UP -> "↑ $it"
+            ShiftDirection.DOWN -> "↓ $it"
+            ShiftDirection.NONE -> null
+        }
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier,
     ) {
-        Box(
-            contentAlignment = Alignment.TopCenter,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height((58f * uiScale).dp)
-                .drawBehind {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                CanvasBlack.copy(alpha = 0.86f),
-                                CanvasBlack.copy(alpha = 0.52f),
-                                Color.Transparent,
-                            ),
-                            endY = size.height,
-                        ),
-                    )
+        Text(
+            text = gear,
+            color = if (gear == "—") Muted else Ink,
+            fontSize = (24f * uiScale).sp,
+            lineHeight = (26f * uiScale).sp,
+            fontWeight = FontWeight.Medium,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            modifier = Modifier.semantics {
+                contentDescription = if (gear == "—") "Bieg nierozpoznany" else "Bieg $gear"
+            },
+        )
+        if (target != null) {
+            Text(
+                text = target,
+                color = Amber,
+                fontSize = (12f * uiScale).sp,
+                fontWeight = FontWeight.Medium,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                modifier = Modifier.semantics {
+                    contentDescription = "Sugerowany bieg ${guidance.preferredGear}"
                 },
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(top = (7f * uiScale).dp),
-            ) {
-                AnimatedContent(
-                    targetState = displayedGear,
-                    contentAlignment = Alignment.Center,
-                    transitionSpec = {
-                        val increasing =
-                            (targetState.toIntOrNull() ?: 0) >
-                                (initialState.toIntOrNull() ?: 0)
-                        (
-                            fadeIn(tween(140)) +
-                                slideInVertically(tween(160)) {
-                                    if (increasing) it / 4 else -it / 4
-                                }
-                            ).togetherWith(
-                            fadeOut(tween(110)) +
-                                slideOutVertically(tween(140)) {
-                                    if (increasing) -it / 4 else it / 4
-                                },
-                        )
-                    },
-                    label = "preferredGear",
-                    modifier = Modifier.width((18f * uiScale).dp),
-                ) { gear ->
-                    Text(
-                        text = gear,
-                        color = Ink,
-                        fontSize = (24f * uiScale).sp,
-                        lineHeight = (26f * uiScale).sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = FontFamily.SansSerif,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                    )
-                }
-                Spacer(Modifier.width((1.5f * uiScale).dp))
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .width((9f * uiScale).dp)
-                        .height((18f * uiScale).dp),
-                ) {
-                    val directionTint = when (displayedDirection) {
-                        ShiftDirection.UP -> Color(0xFF55D6A3)
-                        ShiftDirection.DOWN -> Color(0xFFFFB85A)
-                        ShiftDirection.NONE -> Color.Transparent
-                    }
-                    Canvas(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                alpha = arrowPresence
-                                scaleX = 0.72f + arrowPresence * 0.28f
-                                scaleY = 0.72f + arrowPresence * 0.28f
-                            },
-                    ) {
-                        val pointsUp =
-                            displayedDirection == ShiftDirection.UP
-                        val shaftStartY =
-                            if (pointsUp) size.height * 0.84f else size.height * 0.16f
-                        val shaftEndY =
-                            if (pointsUp) size.height * 0.34f else size.height * 0.66f
-                        drawLine(
-                            color = directionTint,
-                            start = Offset(size.width / 2f, shaftStartY),
-                            end = Offset(size.width / 2f, shaftEndY),
-                            strokeWidth = 1.55.dp.toPx() * uiScale,
-                            cap = StrokeCap.Round,
-                        )
-                        val arrowHead = Path().apply {
-                            if (pointsUp) {
-                                moveTo(size.width / 2f, size.height * 0.10f)
-                                lineTo(size.width * 0.10f, size.height * 0.42f)
-                                lineTo(size.width * 0.90f, size.height * 0.42f)
-                            } else {
-                                moveTo(size.width / 2f, size.height * 0.90f)
-                                lineTo(size.width * 0.10f, size.height * 0.58f)
-                                lineTo(size.width * 0.90f, size.height * 0.58f)
-                            }
-                            close()
-                        }
-                        drawPath(arrowHead, directionTint)
-                    }
-                }
-            }
+            )
         }
     }
 }
 
 @Composable
-private fun RpmSuitabilityRail(
+private fun RpmZoneWheel(
     state: RpmSuitabilityState,
     gearGuidance: GearGuidance,
     showRpmValue: Boolean,
     uiScale: Float,
     modifier: Modifier = Modifier,
 ) {
+    val rpmAvailable = state.zone != RpmSuitabilityZone.UNAVAILABLE
     val animatedRpm by animateFloatAsState(
-        targetValue = state.currentRpm.toFloat(),
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = 700f,
-        ),
-        label = "rpmSuitabilityTape",
+        targetValue = state.currentRpm.coerceAtMost(5_000).toFloat(),
+        animationSpec = tween(80),
+        label = "rpmWheelRotation",
     )
-    val safeFirst by animateIntAsState(state.optimalRange.first, tween(180), label = "rpmSafeFirst")
-    val safeLast by animateIntAsState(state.optimalRange.last, tween(180), label = "rpmSafeLast")
-    val warningFirst by animateIntAsState(state.warningRange.first, tween(180), label = "rpmWarnFirst")
-    val warningLast by animateIntAsState(state.warningRange.last, tween(180), label = "rpmWarnLast")
-    Box(
-        modifier = modifier.semantics {
-            contentDescription =
-                "Zakres obrotów dla biegu ${state.estimatedCurrentGear ?: 0}: ${state.zone}"
-        },
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val trackRight = size.width - 5.dp.toPx()
-            val centerY = size.height / 2f
-            val pixelsPerRpm = size.height / 2_550f
-            fun yFor(rpm: Int) = centerY + (animatedRpm - rpm) * pixelsPerRpm
-            fun drawBand(range: IntRange, color: Color) {
-                val top = yFor(range.last).coerceAtLeast(0f)
-                val bottom = yFor(range.first).coerceAtMost(size.height)
-                if (bottom > top) {
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            listOf(color.copy(alpha = 0.72f), color, color.copy(alpha = 0.70f)),
-                            endX = trackRight,
-                        ),
-                        topLeft = Offset(0f, top),
-                        size = Size(trackRight, bottom - top),
-                    )
+    val animatedShiftStart by animateFloatAsState(
+        targetValue = state.shiftStartRpm.toFloat(),
+        animationSpec = tween(100),
+        label = "rpmShiftBand",
+    )
+    val zoneTint = when (state.zone) {
+        RpmSuitabilityZone.NORMAL -> Green
+        RpmSuitabilityZone.SHIFT_UP -> Amber
+        RpmSuitabilityZone.HIGH -> Red
+        RpmSuitabilityZone.UNAVAILABLE -> Muted
+    }
+    Box(modifier) {
+        Canvas(
+            Modifier.fillMaxSize().semantics {
+                contentDescription = if (rpmAvailable) {
+                    "${state.currentRpm} obrotów na minutę. ${state.zone.label}"
+                } else {
+                    "Brak danych o obrotach silnika"
                 }
+            },
+        ) {
+            val radius = size.height * 0.55f
+            val rimX = size.width - (9f * uiScale).dp.toPx()
+            val pivot = Offset(rimX - radius, size.height / 2f)
+            val topLeft = pivot - Offset(radius, radius)
+            val diameter = Size(radius * 2f, radius * 2f)
+            val bandWidth = (9f * uiScale).dp.toPx()
+            fun angleForRpm(rpm: Float): Float = (animatedRpm - rpm) * 0.016f
+            fun drawBand(lowRpm: Float, highRpm: Float, tint: Color) {
+                val startAngle = angleForRpm(highRpm)
+                drawArc(
+                    color = tint,
+                    startAngle = startAngle,
+                    sweepAngle = angleForRpm(lowRpm) - startAngle,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = diameter,
+                    style = Stroke(bandWidth),
+                )
             }
-            clipRect(0f, 0f, trackRight, size.height) {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        listOf(Color(0xFF8E303B), Color(0xFFA63C47), Color(0xFF812A35)),
-                    ),
-                    size = Size(trackRight, size.height),
+
+            clipRect {
+                drawArc(
+                    color = Muted.copy(alpha = 0.12f),
+                    startAngle = -45f,
+                    sweepAngle = 90f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = diameter,
+                    style = Stroke(bandWidth),
                 )
-                drawBand(warningFirst..warningLast, Color(0xFFB99B59))
-                drawBand(safeFirst..safeLast, Color(0xFF3F936D))
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            Color.Black.copy(alpha = 0.32f),
-                            Color.Transparent,
-                            Color.White.copy(alpha = 0.07f),
-                            Color.Black.copy(alpha = 0.22f),
-                        ),
-                    ),
-                    size = Size(trackRight, size.height),
-                )
-                val first = floor((animatedRpm - 1_450f) / 100f).toInt() * 100
-                val last = ceil((animatedRpm + 1_450f) / 100f).toInt() * 100
-                for (rpm in first..last step 100) {
-                    val y = yFor(rpm)
-                    if (y in 0f..size.height) {
-                        val major = rpm % 500 == 0
-                        val inset = if (major) trackRight * 0.18f else trackRight * 0.31f
-                        drawLine(
-                            color = Color.Black.copy(alpha = if (major) 0.42f else 0.22f),
-                            start = Offset(inset, y),
-                            end = Offset(trackRight - inset, y),
-                            strokeWidth = if (major) 1.5.dp.toPx() else 0.7.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
+                if (rpmAvailable) {
+                    drawBand(0f, animatedShiftStart, Green.copy(alpha = 0.63f))
+                    drawBand(
+                        animatedShiftStart,
+                        state.highStartRpm.toFloat(),
+                        Amber.copy(alpha = 0.72f),
+                    )
+                    drawBand(state.highStartRpm.toFloat(), 5_000f, Red.copy(alpha = 0.74f))
+                    for (rpm in 0..5_000 step 250) {
+                        val major = rpm % 1_000 == 0
+                        val tickEndX = rimX + bandWidth * (if (major) 0.5f else 0.12f)
+                        rotate(angleForRpm(rpm.toFloat()), pivot) {
+                            drawLine(
+                                color = CanvasBlack.copy(alpha = if (major) 0.70f else 0.42f),
+                                start = Offset(rimX - bandWidth / 2f, pivot.y),
+                                end = Offset(tickEndX, pivot.y),
+                                strokeWidth = (if (major) 1.3f else 0.8f).dp.toPx(),
+                            )
+                        }
                     }
                 }
+                drawLine(
+                    color = CanvasBlack,
+                    start = Offset(rimX - bandWidth * 0.75f, pivot.y),
+                    end = Offset(size.width, pivot.y),
+                    strokeWidth = (6f * uiScale).dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = zoneTint.copy(alpha = if (rpmAvailable) 1f else 0.42f),
+                    start = Offset(rimX - bandWidth * 0.6f, pivot.y),
+                    end = Offset(size.width - (2f * uiScale).dp.toPx(), pivot.y),
+                    strokeWidth = (2.5f * uiScale).dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
             }
-            drawLine(
-                color = Color.Black.copy(alpha = 0.65f),
-                start = Offset(-2.dp.toPx(), centerY),
-                end = Offset(trackRight + 2.dp.toPx(), centerY),
-                strokeWidth = 8.dp.toPx(),
-                cap = StrokeCap.Square,
-            )
-            drawLine(
-                color = Color.White.copy(alpha = 0.94f),
-                start = Offset(-1.dp.toPx(), centerY),
-                end = Offset(trackRight + 1.dp.toPx(), centerY),
-                strokeWidth = 2.dp.toPx(),
-                cap = StrokeCap.Square,
-            )
-            drawLine(
-                color = Color.White.copy(alpha = 0.10f),
-                start = Offset(size.width - 1.dp.toPx(), 0f),
-                end = Offset(size.width - 1.dp.toPx(), size.height),
-                strokeWidth = 1.dp.toPx(),
-            )
         }
-        GearRecommendationReadout(
+        GearReadout(
             guidance = gearGuidance,
             uiScale = uiScale,
-            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = (10f * uiScale).dp),
         )
         if (showRpmValue) {
-            Text(
-                text = state.currentRpm.toString(),
-                color = Ink.copy(alpha = 0.86f),
-                fontSize = (7.5f * uiScale).sp,
-                fontWeight = FontWeight.Medium,
-                style = TextStyle(fontFeatureSettings = "tnum"),
+            TelemetryText(
+                text = if (rpmAvailable) state.currentRpm.toString() else "—",
+                uiScale = uiScale,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = (4f * uiScale).dp)
-                    .background(CanvasBlack.copy(alpha = 0.70f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 3.dp),
+                    .padding(bottom = (15f * uiScale).dp),
             )
         }
-    }
-}
-
-@Composable
-private fun AntiStallRail(
-    guidance: AntiStallGuidance,
-    gearGuidance: GearGuidance,
-    engineRpm: Int,
-    uiScale: Float,
-    modifier: Modifier = Modifier,
-) {
-    val position by animateFloatAsState(
-        targetValue = ((guidance.normalizedReserve + 1f) / 2f).coerceIn(0f, 1f),
-        animationSpec = tween(260, easing = FastOutSlowInEasing),
-        label = "antiStallReserve",
-    )
-    val statusTint = when (guidance.status) {
-        AntiStallStatus.STALL_RISK -> Red
-        AntiStallStatus.ADD_THROTTLE -> Amber
-        AntiStallStatus.RELEASE_SMOOTHLY -> Green
-        AntiStallStatus.ENGINE_RESERVE -> when {
-            guidance.normalizedReserve < -0.28f -> Red
-            guidance.normalizedReserve < 0f -> Amber
-            else -> Green
-        }
-        else -> Muted
-    }
-    val isAssistActive = guidance.status != AntiStallStatus.ENGINE_OFF &&
-        guidance.status != AntiStallStatus.INACTIVE
-    val compactPrompt = when (guidance.status) {
-        AntiStallStatus.STALL_RISK -> "RYZYKO ZGAŚNIĘCIA"
-        AntiStallStatus.ADD_THROTTLE -> "DODAJ GAZU"
-        AntiStallStatus.RELEASE_SMOOTHLY -> "PUŚĆ PŁYNNIE"
-        AntiStallStatus.ENGINE_RESERVE -> "ANTI-STALL"
-        AntiStallStatus.ENGINE_OFF -> ""
-        AntiStallStatus.CLUTCH_RELEASED -> "SPRZĘGŁO PUSZCZONE"
-        AntiStallStatus.INACTIVE -> ""
-    }
-    Box(
-        modifier = modifier
-            .background(Color(0xFF0D1215))
-            .semantics {
-                contentDescription =
-                    "Asystent anti-stall: ${guidance.prompt}, zapas ${guidance.rpmReserve} obrotów"
-            },
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val right = size.width - 4.dp.toPx()
-            val top = 62.dp.toPx() * uiScale
-            val bottom = size.height
-            val height = (bottom - top).coerceAtLeast(1f)
-            if (isAssistActive) {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Green.copy(alpha = 0.68f),
-                            Green.copy(alpha = 0.48f),
-                            Amber.copy(alpha = 0.50f),
-                            Red.copy(alpha = 0.66f),
-                        ),
-                        startY = top,
-                        endY = bottom,
-                    ),
-                    topLeft = Offset(0f, top),
-                    size = Size(right, height),
-                )
-            } else {
-                drawRect(
-                    color = Muted.copy(alpha = 0.08f),
-                    topLeft = Offset(0f, top),
-                    size = Size(right, height),
-                )
-            }
-            if (isAssistActive) {
-                var tickY = top + 9.dp.toPx()
-                while (tickY < bottom) {
-                    drawLine(
-                        color = Color.Black.copy(alpha = 0.30f),
-                        start = Offset(right * 0.28f, tickY),
-                        end = Offset(right * 0.74f, tickY),
-                        strokeWidth = 0.8.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                    tickY += 10.dp.toPx()
-                }
-            }
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    listOf(
-                        Color.Black.copy(alpha = 0.34f),
-                        Color.Transparent,
-                        Color.Black.copy(alpha = 0.28f),
-                    ),
-                ),
-                topLeft = Offset(0f, top),
-                size = Size(right, height),
-            )
-            if (isAssistActive) {
-                val y = bottom - position * height
-                drawLine(
-                    color = Color.Black.copy(alpha = 0.72f),
-                    start = Offset(0f, y),
-                    end = Offset(right, y),
-                    strokeWidth = 8.dp.toPx(),
-                )
-                drawLine(
-                    color = statusTint.copy(alpha = 0.98f),
-                    start = Offset(0f, y),
-                    end = Offset(right, y),
-                    strokeWidth = 2.3.dp.toPx(),
-                )
-            }
-            drawLine(
-                color = Color.White.copy(alpha = 0.10f),
-                start = Offset(right, 0f),
-                end = Offset(right, size.height),
-                strokeWidth = 1.dp.toPx(),
-            )
-        }
-        GearRecommendationReadout(
-            guidance = gearGuidance,
-            uiScale = uiScale,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth(),
-        )
-        if (compactPrompt.isNotBlank()) {
-            Text(
-                text = compactPrompt,
-                color = statusTint.copy(alpha = 0.88f),
-                fontSize = (6.2f * uiScale).sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (0.7f * uiScale).sp,
-                maxLines = 1,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .graphicsLayer { rotationZ = -90f },
-            )
-        }
-        Text(
-            text = engineRpm.toString(),
-            color = Ink.copy(alpha = 0.72f),
-            fontSize = (7.5f * uiScale).sp,
-            fontWeight = FontWeight.Medium,
-            style = TextStyle(fontFeatureSettings = "tnum"),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = (4f * uiScale).dp)
-                .background(CanvasBlack.copy(alpha = 0.62f), RoundedCornerShape(4.dp))
-                .padding(horizontal = 3.dp),
-        )
-    }
-}
-
-@Composable
-private fun RpmRail(
-    state: VehicleState,
-    gearGuidance: GearGuidance,
-    uiScale: Float,
-    modifier: Modifier = Modifier,
-) {
-    val progress by animateFloatAsState(
-        targetValue = (state.engineRpm / 4_500f).coerceIn(0f, 1f),
-        animationSpec = tween(150),
-        label = "rpmRail",
-    )
-    val tint = when {
-        state.engineRpm >= 4_000 -> Red
-        state.engineRpm >= 3_200 -> Amber
-        state.engineRpm >= 1_200 -> Green
-        else -> Blue
-    }
-    Box(
-        modifier = modifier
-            .background(Color(0xFF0D1215))
-            .semantics { contentDescription = "Obroty silnika ${state.engineRpm}" },
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val right = size.width - 4.dp.toPx()
-            val top = 62.dp.toPx() * uiScale
-            val available = (size.height - top).coerceAtLeast(1f)
-            val fillTop = size.height - available * progress
-            drawRect(
-                color = Color.White.copy(alpha = 0.035f),
-                topLeft = Offset(0f, top),
-                size = Size(right, available),
-            )
-            drawRect(
-                brush = Brush.verticalGradient(
-                    listOf(tint.copy(alpha = 0.92f), tint.copy(alpha = 0.34f)),
-                    startY = fillTop,
-                    endY = size.height,
-                ),
-                topLeft = Offset(0f, fillTop),
-                size = Size(right, size.height - fillTop),
-            )
-            for (rpm in 0..4_500 step 500) {
-                val y = size.height - available * (rpm / 4_500f)
-                drawLine(
-                    color = Ink.copy(alpha = if (rpm % 1_000 == 0) 0.28f else 0.13f),
-                    start = Offset(right * 0.32f, y),
-                    end = Offset(right * 0.72f, y),
-                    strokeWidth = if (rpm % 1_000 == 0) 1.3.dp.toPx() else 0.7.dp.toPx(),
-                )
-            }
-        }
-        GearRecommendationReadout(
-            guidance = gearGuidance,
-            uiScale = uiScale,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth(),
-        )
-        Text(
-            text = state.engineRpm.toString(),
-            color = Ink.copy(alpha = 0.84f),
-            fontSize = (8f * uiScale).sp,
-            fontWeight = FontWeight.Medium,
-            style = TextStyle(fontFeatureSettings = "tnum"),
-            modifier = Modifier
-                .align(Alignment.Center)
-                .graphicsLayer { rotationZ = -90f },
-        )
     }
 }
 

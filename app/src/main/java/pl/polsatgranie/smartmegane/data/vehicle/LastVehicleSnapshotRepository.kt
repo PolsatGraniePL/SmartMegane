@@ -8,8 +8,7 @@ class LastVehicleSnapshotRepository(context: Context) {
     private companion object {
         const val PREFERENCES = "last_vehicle_snapshot"
         const val SAVED_AT = "saved_at"
-        const val FUEL_RAW = "fuel_raw"
-        const val FUEL_PERCENT = "fuel_percent"
+        const val ESTIMATED_FUEL_LITERS = "estimated_fuel_liters"
         const val COOLANT = "coolant"
         const val OUTSIDE = "outside"
         const val ODOMETER = "odometer"
@@ -20,18 +19,13 @@ class LastVehicleSnapshotRepository(context: Context) {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
     fun save(state: VehicleState) {
-        if (!state.isFuelLevelSignalAvailable &&
-            !state.isCoolantTemperatureSignalAvailable &&
+        if (!state.isCoolantTemperatureSignalAvailable &&
             state.outsideTemperatureCelsius == null &&
             !state.isOdometerSignalAvailable
         ) return
 
         preferences.edit().apply {
             putLong(SAVED_AT, System.currentTimeMillis())
-            if (state.isFuelLevelSignalAvailable) {
-                state.fuelLevelRaw?.let { putInt(FUEL_RAW, it) }
-                state.fuelLevelEstimatedPercent?.let { putFloat(FUEL_PERCENT, it) }
-            }
             if (state.isCoolantTemperatureSignalAvailable) {
                 putInt(COOLANT, state.coolantTemperatureCelsius)
             }
@@ -43,15 +37,9 @@ class LastVehicleSnapshotRepository(context: Context) {
 
     fun load(): VehicleState? {
         if (!preferences.contains(SAVED_AT)) return null
-        val hasFuel = preferences.contains(FUEL_RAW) || preferences.contains(FUEL_PERCENT)
         val hasCoolant = preferences.contains(COOLANT)
         val hasOdometer = preferences.contains(ODOMETER)
-        val fuelPercent = preferences.getFloat(FUEL_PERCENT, 0f)
         return VehicleState(
-            fuelLevelPercent = fuelPercent.toInt(),
-            fuelLevelEstimatedPercent = fuelPercent.takeIf { hasFuel },
-            fuelLevelRaw = preferences.getInt(FUEL_RAW, 0).takeIf { hasFuel },
-            isFuelLevelSignalAvailable = hasFuel,
             coolantTemperatureCelsius = preferences.getInt(COOLANT, 0),
             isCoolantTemperatureSignalAvailable = hasCoolant,
             outsideTemperatureCelsius = preferences.getInt(OUTSIDE, 0)
@@ -61,5 +49,14 @@ class LastVehicleSnapshotRepository(context: Context) {
             vehicleAgeMinutes = preferences.getLong(VEHICLE_AGE, 0L)
                 .takeIf { preferences.contains(VEHICLE_AGE) },
         )
+    }
+
+    fun loadEstimatedFuelLiters(): Double? = preferences
+        .getFloat(ESTIMATED_FUEL_LITERS, Float.NaN)
+        .takeIf { it.isFinite() }
+        ?.toDouble()
+
+    fun saveEstimatedFuelLiters(liters: Double) {
+        preferences.edit().putFloat(ESTIMATED_FUEL_LITERS, liters.toFloat()).apply()
     }
 }

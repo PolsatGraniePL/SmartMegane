@@ -17,11 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -32,9 +29,11 @@ import kotlin.coroutines.resume
 class UsbSerialDataSource(
     private val context: Context,
     private val baudRate: Int = 2_000_000,
+    private val onBytesRead: (UsbConnectionState.Connected, ByteArray, Int, Long) -> Unit,
 ) {
     private companion object {
         private const val TAG = "SmartMeganeUsb"
+        private const val NANOS_PER_MILLISECOND = 1_000_000L
     }
 
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -44,9 +43,6 @@ class UsbSerialDataSource(
     private var connection: UsbDeviceConnection? = null
     private var connectedDeviceId: Int? = null
     private var deviceReceiver: BroadcastReceiver? = null
-
-    private val _bytes = MutableSharedFlow<ByteArray>(extraBufferCapacity = 64)
-    val bytes: SharedFlow<ByteArray> = _bytes.asSharedFlow()
 
     private val _connectionState = MutableStateFlow<UsbConnectionState>(UsbConnectionState.Disconnected)
     val connectionState: StateFlow<UsbConnectionState> = _connectionState.asStateFlow()
@@ -125,18 +121,20 @@ class UsbSerialDataSource(
         connectDevice(device, portIndex)
     }
 
+    @Synchronized
     fun disconnect() {
         cleanup()
         _connectionState.value = UsbConnectionState.Disconnected
     }
 
+    @Synchronized
     fun close() {
         cleanup()
         stopMonitoring()
         ioScope.cancel()
     }
 
-    private fun startReading(port: UsbSerialPort) {
+    private fun startReading(port: UsbSerialPort, session: UsbConnectionState.Connected) {
         readJob?.cancel()
         readJob = ioScope.launch {
             val buffer = ByteArray(256)
@@ -144,16 +142,23 @@ class UsbSerialDataSource(
                 val len = try {
                     port.read(buffer, 1000)
                 } catch (e: Exception) {
-                    _connectionState.value = UsbConnectionState.Error(e.message ?: "USB read failed")
-                    Log.e(TAG, "USB read failed", e)
-                    cleanup()
+                    if (isActive) handleReadFailure(session, e)
                     break
                 }
-                if (len > 0) {
-                    _bytes.emit(buffer.copyOf(len))
+                if (len > 0 && isActive) {
+                    val timestampMs = System.nanoTime() / NANOS_PER_MILLISECOND
+                    onBytesRead(session, buffer, len, timestampMs)
                 }
             }
         }
+    }
+
+    @Synchronized
+    private fun handleReadFailure(session: UsbConnectionState.Connected, error: Exception) {
+        if (_connectionState.value !== session) return
+        cleanup()
+        _connectionState.value = UsbConnectionState.Error(error.message ?: "USB read failed")
+        Log.e(TAG, "USB read failed", error)
     }
 
     private fun cleanup() {
@@ -200,12 +205,15 @@ class UsbSerialDataSource(
         }
         port.open(connection)
         port.setParameters(baudRate, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-        this.connection = connection
-        this.port = port
-        this.connectedDeviceId = device.deviceId
-        _connectionState.value = UsbConnectionState.Connected(device.deviceName)
-        Log.i(TAG, "Connected to ${device.deviceName} baud=$baudRate portIndex=$portIndex")
-        startReading(port)
+        synchronized(this) {
+            this.connection = connection
+            this.port = port
+            this.connectedDeviceId = device.deviceId
+            val session = UsbConnectionState.Connected(device.deviceName)
+            _connectionState.value = session
+            Log.i(TAG, "Connected to ${device.deviceName} baud=$baudRate portIndex=$portIndex")
+            startReading(port, session)
+        }
     }
 
     private suspend fun requestPermission(device: UsbDevice): Boolean =

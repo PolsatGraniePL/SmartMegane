@@ -107,7 +107,7 @@ object SignalDefinitions {
     val vehicleSpeedKph = key("vehicle.speed_kph", "Prędkość")
     val distanceSinceStart =
         key("trip.distance_since_start_m", "Dystans od uruchomienia")
-    val speedDataInvalid = key("vehicle.speed_invalid", "Brak ważnej prędkości")
+    val speedFrameBrakeBit = key("vehicle.speed_brake_bit", "Bit hamulca w ramce prędkości")
 
     // Cluster controls.
     val clusterNetworkActive =
@@ -141,7 +141,7 @@ object SignalDefinitions {
         key("trip.fuel_used_since_start_l", "Paliwo od uruchomienia")
     val engineThermalFrameStatusRaw =
         key("engine.thermal_frame_status_raw", "Status ramki temperatury/paliwa")
-    val fuelLevelRaw = key("fuel.level_raw", "Poziom paliwa (raw)")
+    val engineStatusByte5Raw = key("engine.status_b5_raw", "Bajt 5 ramki 551 (raw)")
     val exteriorLightsPresent =
         key("lights.exterior_aggregate", "Zbiorczy stan świateł zewnętrznych")
     val parkingBrake = key("brake.parking", "Hamulec ręczny")
@@ -357,7 +357,8 @@ object SignalDefinitions {
             littleEndian = false,
             scale = 0.01,
             unit = "km/h",
-            validWhen = ::speedFrameValid,
+            validWhen = { frame -> frame.dlc > 6 && be16(frame, 0) != 0xFFFF },
+            clearOnInvalid = true,
         ),
         intSignal(
             distanceSinceStart,
@@ -369,7 +370,9 @@ object SignalDefinitions {
             unit = "m",
         ),
         bitSignal(asrEspDisabled, ID_SPEED, 4, 0x40),
-        bitSignal(speedDataInvalid, ID_SPEED, 6, 0x10),
+        // 0x354 b6.bit4 follows the brake switch on Clio III. Keep it visible
+        // in diagnostics independently of the speed and canonical 0x181 pedal.
+        bitSignal(speedFrameBrakeBit, ID_SPEED, 6, 0x10),
 
         bitSignal(clusterNetworkActive, ID_CLUSTER_CONTROLS, 0, 0x80),
         bitSignal(clusterWakeup, ID_CLUSTER_CONTROLS, 0, 0x40),
@@ -451,7 +454,7 @@ object SignalDefinitions {
             1,
             littleEndian = false,
         ),
-        intSignal(fuelLevelRaw, ID_ENGINE_THERMAL, 5, 1, littleEndian = false),
+        intSignal(engineStatusByte5Raw, ID_ENGINE_THERMAL, 5, 1, littleEndian = false),
         intSignal(startupDiagnostic, ID_STARTUP_DIAGNOSTIC, 0, 4, littleEndian = false),
 
         maskedBoolSignal(exteriorLightsPresent, ID_ODOMETER_BODY, 0, 0xC0, 0x40),
@@ -550,6 +553,7 @@ object SignalDefinitions {
                 acceleratorPedalRaw,
                 clutchPressed,
                 brakePressed,
+                speedFrameBrakeBit,
                 reverseGear,
                 driverRequestedTorque,
                 engineRunning,
@@ -597,7 +601,7 @@ object SignalDefinitions {
             keys = listOf(
                 coolantTemperature,
                 outsideTemperature,
-                fuelLevelRaw,
+                engineStatusByte5Raw,
                 fuelUsedSinceStart,
                 odometer,
                 distanceSinceStart,
@@ -615,11 +619,6 @@ object SignalDefinitions {
 
     private fun engineFrameValid(frame: CanFrame): Boolean =
         frame.dlc > 7 && byte(frame, 7) and 0x02 != 0
-
-    private fun speedFrameValid(frame: CanFrame): Boolean =
-        frame.dlc > 6 &&
-            be16(frame, 0) != 0xFFFF &&
-            byte(frame, 6) and 0x10 == 0
 
     private fun reverseFrameValid(frame: CanFrame): Boolean =
         frame.dlc > 6 && byte(frame, 6) and 0x0F == 0x01

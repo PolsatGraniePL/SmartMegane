@@ -5,12 +5,17 @@ class WaveshareFrameParser(
 ) {
     private var buffer = ByteArray(0)
 
-    fun append(bytes: ByteArray): List<CanFrame> {
-        if (bytes.isEmpty()) return emptyList()
+    fun append(
+        bytes: ByteArray,
+        length: Int = bytes.size,
+        timestampMs: Long = clockMs(),
+    ): List<CanFrame> {
+        require(length in 0..bytes.size)
+        if (length == 0) return emptyList()
 
-        val combined = ByteArray(buffer.size + bytes.size)
+        val combined = ByteArray(buffer.size + length)
         System.arraycopy(buffer, 0, combined, 0, buffer.size)
-        System.arraycopy(bytes, 0, combined, buffer.size, bytes.size)
+        System.arraycopy(bytes, 0, combined, buffer.size, length)
         buffer = combined
 
         val frames = mutableListOf<CanFrame>()
@@ -48,7 +53,7 @@ class WaveshareFrameParser(
                 id = canId,
                 dlc = dlc,
                 data = payload,
-                timestampMs = clockMs(),
+                timestampMs = timestampMs,
             )
             index += FRAME_SIZE
         }

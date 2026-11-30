@@ -13,8 +13,6 @@ import kotlin.math.roundToInt
 class LiveVehicleStateStabilizer {
     private companion object {
         const val DYNAMIC_SIGNAL_HOLD_MS = 1_500L
-        const val HIGH_SPEED_ZERO_CONFIRM_MS = 350L
-        const val LOW_SPEED_ZERO_CONFIRM_MS = 120L
         const val BODY_CONFIRMING_SAMPLES = 2
         const val ENGINE_RUNNING_RPM = 450.0
     }
@@ -27,19 +25,11 @@ class LiveVehicleStateStabilizer {
     )
 
     private val bodySlots = mutableMapOf<String, StableSlot>()
-    private var displayedSpeedKph: Double? = null
-    private var lastSpeedTimestampMs: Long? = null
-    private var zeroCandidateSinceMs: Long? = null
-    private var zeroCandidateSamples = 0
     private var retainedRpm: Double? = null
     private var retainedSteeringAngle: Float? = null
 
     fun reset() {
         bodySlots.clear()
-        displayedSpeedKph = null
-        lastSpeedTimestampMs = null
-        zeroCandidateSinceMs = null
-        zeroCandidateSamples = 0
         retainedRpm = null
         retainedSteeringAngle = null
     }
@@ -49,7 +39,6 @@ class LiveVehicleStateStabilizer {
         signals: SignalState,
         nowMs: Long,
     ): VehicleState {
-        val speed = stabilizedSpeed(state, signals, nowMs)
         val rpm = retainedDynamicNumber(
             raw = state.engineRpmPrecise,
             available = state.isEngineRpmSignalAvailable,
@@ -76,11 +65,21 @@ class LiveVehicleStateStabilizer {
 
         val doorsLocked = stableBoolean(SignalDefinitions.doorsLocked, state.areDoorsLocked)
         val trunkLocked = stableBoolean(SignalDefinitions.trunkLocked, state.isTrunkLocked)
+        val wiperKey = SignalDefinitions.wipersMode
+        val wiperMode = if (state.isWiperModeSignalAvailable) {
+            stableBodyValue(
+                key = wiperKey,
+                raw = state.wiperMode,
+                timestampMs = signals.timestampMs(wiperKey),
+                direct = engineActuallyRunning,
+                default = WiperMode.OFF,
+            )
+        } else {
+            bodySlots.remove(wiperKey.id)
+            WiperMode.OFF
+        }
 
         return state.copy(
-            speedKph = speed?.roundToInt() ?: 0,
-            speedKphPrecise = speed,
-            isSpeedSignalAvailable = speed != null,
             engineRpm = rpm?.roundToInt() ?: 0,
             engineRpmPrecise = rpm,
             isEngineRpmSignalAvailable = rpm != null,
@@ -159,58 +158,8 @@ class LiveVehicleStateStabilizer {
                 SignalDefinitions.electronicFault,
                 state.isElectronicFaultActive,
             ),
-            wiperMode = stableBodyValue(
-                key = SignalDefinitions.wipersMode,
-                raw = state.wiperMode,
-                timestampMs = signals.timestampMs(SignalDefinitions.wipersMode),
-                direct = engineActuallyRunning,
-                default = WiperMode.OFF,
-            ),
+            wiperMode = wiperMode,
         )
-    }
-
-    private fun stabilizedSpeed(
-        state: VehicleState,
-        signals: SignalState,
-        nowMs: Long,
-    ): Double? {
-        val timestamp = signals.timestampMs(SignalDefinitions.vehicleSpeedKph)
-        val raw = state.speedKphPrecise
-        if (state.isSpeedSignalAvailable && raw != null && timestamp != null) {
-            if (timestamp != lastSpeedTimestampMs) {
-                lastSpeedTimestampMs = timestamp
-                if (raw <= 0.05 && (displayedSpeedKph ?: 0.0) > 1.0) {
-                    if (zeroCandidateSinceMs == null) {
-                        zeroCandidateSinceMs = nowMs
-                        zeroCandidateSamples = 1
-                    } else {
-                        zeroCandidateSamples += 1
-                    }
-                } else {
-                    displayedSpeedKph = raw.coerceAtLeast(0.0)
-                    zeroCandidateSinceMs = null
-                    zeroCandidateSamples = 0
-                }
-            }
-            val zeroSince = zeroCandidateSinceMs
-            if (zeroSince != null && zeroCandidateSamples >= 2) {
-                val confirmMs = if ((displayedSpeedKph ?: 0.0) > 4.0) {
-                    HIGH_SPEED_ZERO_CONFIRM_MS
-                } else {
-                    LOW_SPEED_ZERO_CONFIRM_MS
-                }
-                if (nowMs - zeroSince >= confirmMs) {
-                    displayedSpeedKph = 0.0
-                    zeroCandidateSinceMs = null
-                    zeroCandidateSamples = 0
-                }
-            }
-        } else if (timestamp == null || nowMs - timestamp > DYNAMIC_SIGNAL_HOLD_MS) {
-            displayedSpeedKph = null
-            zeroCandidateSinceMs = null
-            zeroCandidateSamples = 0
-        }
-        return displayedSpeedKph
     }
 
     private fun retainedDynamicNumber(

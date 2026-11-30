@@ -5,8 +5,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import pl.polsatgranie.smartmegane.data.can.CanFrame
 import pl.polsatgranie.smartmegane.domain.signal.SignalDefinitions
 import pl.polsatgranie.smartmegane.domain.signal.SignalKey
+import pl.polsatgranie.smartmegane.domain.signal.SignalMapper
 import pl.polsatgranie.smartmegane.domain.signal.SignalReading
 import pl.polsatgranie.smartmegane.domain.signal.SignalState
 import pl.polsatgranie.smartmegane.domain.signal.SignalValue
@@ -15,6 +17,46 @@ import pl.polsatgranie.smartmegane.domain.vehicle.WiperMode
 
 class VehicleSignalAdapterTest {
     private val adapter = VehicleSignalAdapter()
+
+    @Test
+    fun decodingUpdatesSpeedThroughoutBrakingAndClearsAnInvalidSample() {
+        val mapper = SignalMapper(SignalDefinitions.specs)
+        var signals = SignalState()
+        val deceleratingSpeeds = listOf(4_500, 3_100, 2_000, 400, 40, 0)
+
+        deceleratingSpeeds.forEachIndexed { index, rawSpeed ->
+            val atMs = 1_000L + index * 40
+            signals = mapper.applyFrame(signals, speedFrame(rawSpeed, atMs, index > 0))
+            val state = adapter.merge(signals, nowMs = atMs)
+            assertTrue(state.isSpeedSignalAvailable)
+            assertEquals(rawSpeed / 100.0, state.speedKphPrecise!!, 0.0001)
+        }
+
+        val invalidAtMs = 1_240L
+        signals = mapper.applyFrame(signals, speedFrame(0xFFFF, invalidAtMs, brake = true))
+        val unavailable = adapter.merge(signals, nowMs = invalidAtMs)
+        assertFalse(unavailable.isSpeedSignalAvailable)
+        assertNull(unavailable.speedKphPrecise)
+    }
+
+    @Test
+    fun separatelyFreshSpeedAndRpmMustBeCloseEnoughToPairForGearInference() {
+        val signals = SignalState()
+            .withUpdates(
+                listOf(SignalReading(SignalDefinitions.engineRpm, SignalValue.Number(2_000.0))),
+                timestampMs = 1_000L,
+            )
+            .withUpdates(
+                listOf(SignalReading(SignalDefinitions.vehicleSpeedKph, SignalValue.Number(45.0))),
+                timestampMs = 1_120L,
+            )
+
+        val state = adapter.merge(signals, nowMs = 1_120L)
+
+        assertTrue(state.isSpeedSignalAvailable)
+        assertTrue(state.isEngineRpmSignalAvailable)
+        assertNull(state.kinematicsSampleTimestampMs)
+    }
 
     @Test
     fun missingSignalsProduceNeutralLiveState() {
@@ -34,7 +76,7 @@ class VehicleSignalAdapterTest {
             SignalDefinitions.brakePressed to SignalValue.Bool(true),
             SignalDefinitions.parkingBrake to SignalValue.Bool(true),
             SignalDefinitions.acceleratorPedalRaw to SignalValue.Number(224.0, "raw"),
-            SignalDefinitions.fuelLevelRaw to SignalValue.Number(114.0, "raw"),
+            SignalDefinitions.engineStatusByte5Raw to SignalValue.Number(114.0, "raw"),
             SignalDefinitions.engineRunning to SignalValue.Bool(true),
             SignalDefinitions.engineDataValid to SignalValue.Bool(true),
             SignalDefinitions.steeringDataValid to SignalValue.Bool(true),
@@ -60,9 +102,9 @@ class VehicleSignalAdapterTest {
         assertTrue(result.isSpeedSignalAvailable)
         assertEquals(58, result.coolantTemperatureCelsius)
         assertEquals(258_058L, result.odometerKm)
-        assertEquals(114, result.fuelLevelRaw)
-        assertEquals(45, result.fuelLevelPercent)
-        assertEquals(44.7059f, result.fuelLevelEstimatedPercent ?: 0f, 0.001f)
+        assertNull(result.fuelLevelEstimatedLiters)
+        assertNull(result.fuelLevelEstimatedPercent)
+        assertFalse(result.isLowFuelWarningActive)
         assertEquals(15.6f, result.steeringWheelAngleDegrees ?: 0f, 0.001f)
         assertEquals(10, result.steeringWheelAngularVelocityRaw)
         assertEquals(100f, result.acceleratorPedalPercent ?: 0f, 0.001f)
@@ -208,5 +250,16 @@ class VehicleSignalAdapterTest {
     ): SignalState = SignalState(
         values = values.associate { (key, value) -> key.id to value },
         timestampsMs = values.associate { (key, _) -> key.id to 1_000L },
+    )
+
+    private fun speedFrame(rawSpeed: Int, atMs: Long, brake: Boolean) = CanFrame(
+        id = 0x354,
+        dlc = 8,
+        data = ByteArray(8).apply {
+            this[0] = (rawSpeed ushr 8).toByte()
+            this[1] = rawSpeed.toByte()
+            this[6] = if (brake) 0x10 else 0x00
+        },
+        timestampMs = atMs,
     )
 }

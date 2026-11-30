@@ -6,6 +6,7 @@ import pl.polsatgranie.smartmegane.data.can.CanFrame
 sealed interface SignalSpec {
     val key: SignalKey
     val canId: Int
+    val clearOnInvalid: Boolean get() = false
 
     fun decode(frame: CanFrame): SignalValue?
 }
@@ -54,6 +55,7 @@ data class IntSignalSpec(
     val offset: Double = 0.0,
     val unit: String? = null,
     val validWhen: (CanFrame) -> Boolean = { true },
+    override val clearOnInvalid: Boolean = false,
 ) : SignalSpec {
     override fun decode(frame: CanFrame): SignalValue? {
         if (length <= 0 || startByte < 0 || startByte + length > frame.dlc) return null
@@ -186,6 +188,7 @@ fun intSignal(
     offset: Double = 0.0,
     unit: String? = null,
     validWhen: (CanFrame) -> Boolean = { true },
+    clearOnInvalid: Boolean = false,
 ): SignalSpec = IntSignalSpec(
     key = key,
     canId = canId,
@@ -197,6 +200,7 @@ fun intSignal(
     offset = offset,
     unit = unit,
     validWhen = validWhen,
+    clearOnInvalid = clearOnInvalid,
 )
 
 fun bigEndianBitFieldSignal(

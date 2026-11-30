@@ -21,7 +21,14 @@ class SignalMapper(specs: List<SignalSpec>) {
         for (frame in frames) {
             val specs = specsById[frame.id] ?: continue
             for (spec in specs) {
-                val value = spec.decode(frame) ?: continue
+                val value = spec.decode(frame)
+                if (value == null) {
+                    if (spec.clearOnInvalid && values.remove(spec.key.id) != null) {
+                        timestamps.remove(spec.key.id)
+                        changed = true
+                    }
+                    continue
+                }
                 values[spec.key.id] = value
                 timestamps[spec.key.id] = frame.timestampMs
                 changed = true

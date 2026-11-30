@@ -66,7 +66,9 @@ data class GearAdvisorInput(
             } else {
                 null
             },
-            engineRpm = if (state.isEngineRpmSignalAvailable) {
+            engineRpm = if (state.isEngineRpmSignalAvailable &&
+                state.kinematicsSampleTimestampMs != null
+            ) {
                 state.engineRpmPrecise ?: state.engineRpm.toDouble()
             } else {
                 null
@@ -320,7 +322,7 @@ class GearAdvisor {
 
         val speed = input.speedKph?.takeIf { it.isFinite() && it >= 0.0 }
         val rpm = input.engineRpm?.takeIf { it.isFinite() && it >= 0.0 }
-        updateAcceleration(speed, nowMs)
+        if (rpm != null) updateAcceleration(speed, input.kinematicsTimestampMs ?: nowMs)
         val load = updateLoad(input, speed)
 
         if (input.clutchPressed == true) {
@@ -337,8 +339,8 @@ class GearAdvisor {
             latchedShiftGear = null
             shiftLatchUntilMs = 0L
             shiftLatchWasCoupled = false
-            ratioCandidateGear = null
-            ratioCandidateSampleCount = 0
+            expireStaleCoupling()
+            clearRatioCandidate()
         } else if (input.clutchPressed == false && !isCouplingFresh(nowMs)) {
             expireStaleCoupling()
         }
@@ -346,7 +348,7 @@ class GearAdvisor {
         val estimate = estimateGear(
             speedKph = speed,
             engineRpm = rpm,
-            clutchPressed = input.clutchPressed == true,
+            clutchPressed = input.clutchPressed,
             reverseEngaged = input.reverseEngaged == true,
             kinematicsTimestampMs = input.kinematicsTimestampMs,
             nowMs = nowMs,
@@ -408,10 +410,7 @@ class GearAdvisor {
             ) ?: contextualPreferred
         }
 
-        val currentGear = estimate.forwardGear ?: estimate.lastStableGear.takeIf {
-            estimate.status == GearEstimateStatus.AMBIGUOUS ||
-                estimate.status == GearEstimateStatus.SHIFTING
-        }
+        val currentGear = estimate.forwardGear
         val requestedDirection = if (currentGear == null) {
             ShiftDirection.NONE
         } else {
@@ -444,8 +443,6 @@ class GearAdvisor {
                 input.reverseEngaged == false &&
                 nowMs >= postClutchCooldownUntilMs &&
                 speed >= MIN_ARROW_SPEED_KPH &&
-                (estimate.status == GearEstimateStatus.COUPLED ||
-                    estimate.status == GearEstimateStatus.AMBIGUOUS) &&
                 estimate.confidence >= MIN_ARROW_CONFIDENCE &&
                 requestedDirection != ShiftDirection.NONE
         val direction = when {
@@ -523,43 +520,47 @@ class GearAdvisor {
         lastCoupledConfidence = 0f
     }
 
+    private fun clearRatioCandidate() {
+        ratioCandidateGear = null
+        ratioCandidateSampleCount = 0
+    }
+
     private fun estimateGear(
         speedKph: Double?,
         engineRpm: Double?,
-        clutchPressed: Boolean,
+        clutchPressed: Boolean?,
         reverseEngaged: Boolean,
         kinematicsTimestampMs: Long?,
         nowMs: Long,
     ): GearEstimate {
         if (reverseEngaged) {
-            ratioCandidateGear = null
-            stableGear = null
+            clearRatioCandidate()
+            expireStaleCoupling()
             return GearEstimate(
                 status = GearEstimateStatus.REVERSE,
-                lastStableGear = null,
             )
         }
-        if (speedKph == null || engineRpm == null) {
-            ratioCandidateGear = null
+        if (speedKph == null || engineRpm == null || clutchPressed == null) {
+            clearRatioCandidate()
             return GearEstimate(
                 status = GearEstimateStatus.SIGNAL_UNAVAILABLE,
                 lastStableGear = stableGear,
             )
         }
         if (speedKph < STATIONARY_SPEED_KPH) {
-            ratioCandidateGear = null
-            stableGear = null
+            clearRatioCandidate()
+            expireStaleCoupling()
             return GearEstimate(status = GearEstimateStatus.STATIONARY)
         }
         if (clutchPressed) {
-            ratioCandidateGear = null
+            clearRatioCandidate()
             return GearEstimate(
                 status = GearEstimateStatus.CLUTCH_DISENGAGED,
                 lastStableGear = stableGear,
             )
         }
         if (engineRpm < MIN_RATIO_RPM) {
-            ratioCandidateGear = null
+            clearRatioCandidate()
             return GearEstimate(
                 status = GearEstimateStatus.AMBIGUOUS,
                 lastStableGear = stableGear,
@@ -567,21 +568,17 @@ class GearAdvisor {
         }
 
         val observedRatio = speedKph * 1_000.0 / engineRpm
-        val nearest = MeganeIiK9kTl4001Profile.kphPer1000Rpm
-            .withIndex()
-            .minByOrNull { abs(observedRatio - it.value) }
-            ?: return GearEstimate(
-                status = GearEstimateStatus.SIGNAL_UNAVAILABLE,
-                lastStableGear = stableGear,
-            )
-        val gear = nearest.index + 1
-        val error = abs(observedRatio - nearest.value) / nearest.value
+        val ratios = MeganeIiK9kTl4001Profile.kphPer1000Rpm
+        val nearestIndex = ratios.indices.minBy { index ->
+            abs(observedRatio / ratios[index] - 1.0)
+        }
+        val gear = nearestIndex + 1
+        val error = abs(observedRatio / ratios[nearestIndex] - 1.0)
         val sampleTimestampMs = kinematicsTimestampMs ?: nowMs
-        val isNewSample = sampleTimestampMs != lastRatioSampleTimestampMs
+        val isNewSample = lastRatioSampleTimestampMs?.let { sampleTimestampMs > it } ?: true
         if (isNewSample) lastRatioSampleTimestampMs = sampleTimestampMs
         if (error > MAX_RELATIVE_RATIO_ERROR) {
-            ratioCandidateGear = null
-            ratioCandidateSampleCount = 0
+            clearRatioCandidate()
             return GearEstimate(
                 status = GearEstimateStatus.AMBIGUOUS,
                 lastStableGear = stableGear,
@@ -589,9 +586,10 @@ class GearAdvisor {
                 relativeRatioError = error,
             )
         }
-        if (error > MAX_COUPLED_RATIO_ERROR) {
-            ratioCandidateGear = null
-            ratioCandidateSampleCount = 0
+        val retainCoupledGear = stableGear == gear &&
+            nowMs - lastCoupledAtMs <= COUPLED_REACQUIRE_HOLD_MS
+        if (!retainCoupledGear && error > MAX_COUPLED_RATIO_ERROR) {
+            clearRatioCandidate()
             return GearEstimate(
                 status = GearEstimateStatus.SHIFTING,
                 lastStableGear = stableGear,
@@ -600,25 +598,22 @@ class GearAdvisor {
             )
         }
 
-        if (stableGear == gear && nowMs - lastCoupledAtMs <= COUPLED_REACQUIRE_HOLD_MS) {
-            ratioCandidateGear = gear
-            ratioCandidateSinceMs = nowMs
-            ratioCandidateSampleCount = 0
+        if (retainCoupledGear) {
+            clearRatioCandidate()
         } else {
             if (stableGear == gear) stableGear = null
-        }
-        if (stableGear != gear && ratioCandidateGear != gear) {
-            ratioCandidateGear = gear
-            ratioCandidateSinceMs = nowMs
-            ratioCandidateSampleCount = if (isNewSample) 1 else 0
-        } else if (stableGear != gear && isNewSample) {
-            ratioCandidateSampleCount += 1
+            if (ratioCandidateGear != gear) clearRatioCandidate()
+            if (isNewSample) {
+                ratioCandidateGear = gear
+                if (ratioCandidateSampleCount == 0) ratioCandidateSinceMs = sampleTimestampMs
+                ratioCandidateSampleCount += 1
+            }
             val dwell = if (speedKph < 8.0) {
                 LOW_SPEED_GEAR_DWELL_MS
             } else {
                 GEAR_DWELL_MS
             }
-            if (nowMs - ratioCandidateSinceMs >= dwell &&
+            if (isNewSample && sampleTimestampMs - ratioCandidateSinceMs >= dwell &&
                 ratioCandidateSampleCount >= MIN_GEAR_SAMPLES
             ) {
                 stableGear = gear
@@ -627,10 +622,8 @@ class GearAdvisor {
 
         val coupled = stableGear == gear
         val confidence =
-            (1.0 - error / MAX_COUPLED_RATIO_ERROR * 0.25)
-                .coerceIn(0.75, 1.0)
-                .toFloat()
-        if (coupled) {
+            (1.0 - error / MAX_RELATIVE_RATIO_ERROR * 0.25).toFloat()
+        if (coupled && isNewSample) {
             lastCoupledConfidence = confidence
             lastCoupledAtMs = nowMs
         }
@@ -764,8 +757,8 @@ class GearAdvisor {
         const val MIN_ARROW_SPEED_KPH = 5.0
         const val MIN_ARROW_CONFIDENCE = 0.62f
         const val MIN_REV_MATCH_CONFIDENCE = 0.65f
-        const val GEAR_DWELL_MS = 320L
-        const val LOW_SPEED_GEAR_DWELL_MS = 500L
+        const val GEAR_DWELL_MS = 180L
+        const val LOW_SPEED_GEAR_DWELL_MS = 280L
         const val COUPLED_REACQUIRE_HOLD_MS = 650L
         const val COUPLING_FRESHNESS_MS = 1_200L
         const val MIN_GEAR_SAMPLES = 3

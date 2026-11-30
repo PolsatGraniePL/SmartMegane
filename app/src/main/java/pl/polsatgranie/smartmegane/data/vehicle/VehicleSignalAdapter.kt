@@ -1,5 +1,6 @@
 package pl.polsatgranie.smartmegane.data.vehicle
 
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import pl.polsatgranie.smartmegane.domain.signal.SignalDefinitions
 import pl.polsatgranie.smartmegane.domain.signal.SignalKey
@@ -18,9 +19,9 @@ import pl.polsatgranie.smartmegane.domain.vehicle.WiperMode
 class VehicleSignalAdapter {
     private companion object {
         const val FAST_SIGNAL_MAX_AGE_MS = 500L
-        // A missing publication is not 0 km/h. Retain the last confirmed 0x354
-        // sample until the whole CAN bus itself is considered silent.
-        const val SPEED_MAX_AGE_MS = 1_600L
+        const val SPEED_MAX_AGE_MS = 250L
+        const val DISTANCE_MAX_AGE_MS = 1_600L
+        const val KINEMATICS_MAX_SKEW_MS = 100L
         // Body frames arrive at ~10 Hz. Keep their last confirmed value beyond
         // the 1.5 s whole-bus silence timeout so a scheduling pause can never
         // turn a door, lock or parking-brake bit into a synthetic false pulse.
@@ -68,7 +69,9 @@ class VehicleSignalAdapter {
         val speedTimestampMs =
             speed?.let { signals.timestampMs(SignalDefinitions.vehicleSpeedKph) }
         val kinematicsTimestamp =
-            if (rpmTimestampMs != null && speedTimestampMs != null) {
+            if (rpmTimestampMs != null && speedTimestampMs != null &&
+                abs(rpmTimestampMs - speedTimestampMs) <= KINEMATICS_MAX_SKEW_MS
+            ) {
                 minOf(rpmTimestampMs, speedTimestampMs)
             } else {
                 null
@@ -91,10 +94,7 @@ class VehicleSignalAdapter {
             SignalDefinitions.wipersMode,
             BODY_SIGNAL_MAX_AGE_MS,
         ) as? SignalValue.Enum)?.code?.toWiperModeOrNull()
-        val fuelLevelRaw =
-            rounded(SignalDefinitions.fuelLevelRaw, SLOW_SIGNAL_MAX_AGE_MS)
-        val fuelLevelEstimatedPercent =
-            fuelLevelRaw?.let { (it / 255f * 100f).coerceIn(0f, 100f) }
+        val fuelCounter = number(SignalDefinitions.fuelUsedSinceStart, FAST_SIGNAL_MAX_AGE_MS)
         val coolantTemperature =
             rounded(
                 SignalDefinitions.coolantTemperature,
@@ -114,10 +114,6 @@ class VehicleSignalAdapter {
             engineRpmPrecise = rpm,
             isEngineRpmSignalAvailable = rpm != null,
             kinematicsSampleTimestampMs = kinematicsTimestamp,
-            fuelLevelPercent = fuelLevelEstimatedPercent?.roundToInt() ?: 0,
-            fuelLevelEstimatedPercent = fuelLevelEstimatedPercent,
-            fuelLevelRaw = fuelLevelRaw,
-            isFuelLevelSignalAvailable = fuelLevelRaw != null,
             coolantTemperatureCelsius = coolantTemperature ?: 0,
             isCoolantTemperatureSignalAvailable = coolantTemperature != null,
             outsideTemperatureCelsius =
@@ -130,15 +126,11 @@ class VehicleSignalAdapter {
             distanceSinceStartMeters =
                 number(
                     SignalDefinitions.distanceSinceStart,
-                    SPEED_MAX_AGE_MS,
+                    DISTANCE_MAX_AGE_MS,
                 ),
-            fuelUsedSinceStartLiters =
-                number(
-                    SignalDefinitions.fuelUsedSinceStart,
-                    SLOW_SIGNAL_MAX_AGE_MS,
-                ),
+            fuelUsedSinceStartLiters = fuelCounter,
             fuelCounterSampleTimestampMs =
-                signals.timestampMs(SignalDefinitions.fuelUsedSinceStart),
+                fuelCounter?.let { signals.timestampMs(SignalDefinitions.fuelUsedSinceStart) },
             vehicleAgeMinutes =
                 number(SignalDefinitions.vehicleAgeMinutes)?.toLong(),
             acceleratorPedalPercent = acceleratorPercent,
@@ -242,8 +234,6 @@ class VehicleSignalAdapter {
                 ) ?: false,
             isCoolantOverheatWarningActive =
                 coolantTemperature?.let { it >= 110 } ?: false,
-            isLowFuelWarningActive =
-                fuelLevelEstimatedPercent?.let { it <= 15f } ?: false,
             arePositionLightsOn =
                 boolean(
                     SignalDefinitions.positionLights,
@@ -365,6 +355,7 @@ class VehicleSignalAdapter {
                     FAST_SIGNAL_MAX_AGE_MS,
                 ),
             wiperMode = wipers ?: WiperMode.OFF,
+            isWiperModeSignalAvailable = wipers != null,
         )
     }
 }

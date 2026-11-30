@@ -27,8 +27,7 @@ import pl.polsatgranie.smartmegane.domain.signal.SignalState
 import pl.polsatgranie.smartmegane.domain.vehicle.GearAdvisor
 import pl.polsatgranie.smartmegane.domain.vehicle.GearAdvisorInput
 import pl.polsatgranie.smartmegane.domain.vehicle.GearGuidance
-import pl.polsatgranie.smartmegane.domain.vehicle.AntiStallAdvisor
-import pl.polsatgranie.smartmegane.domain.vehicle.AntiStallGuidance
+import pl.polsatgranie.smartmegane.domain.vehicle.FuelLevelEstimator
 import pl.polsatgranie.smartmegane.domain.vehicle.VehicleState
 import pl.polsatgranie.smartmegane.domain.vehicle.VehicleStateDeriver
 import pl.polsatgranie.smartmegane.domain.vehicle.LiveVehicleStateStabilizer
@@ -46,14 +45,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         private const val TARGET_VENDOR_ID = 0x1A86
         private const val TARGET_PRODUCT_ID = 0x7523
-        private const val VEHICLE_PUBLISH_INTERVAL_MS = 25L
+        private const val VEHICLE_PUBLISH_INTERVAL_MS = 16L
         private const val DIAGNOSTICS_PUBLISH_INTERVAL_MS = 100L
         private const val TRIP_UI_PUBLISH_INTERVAL_MS = 200L
         private const val SNAPSHOT_SAVE_INTERVAL_MS = 2_000L
         private const val NANOS_PER_MILLISECOND = 1_000_000L
     }
 
-    private val usbDataSource = UsbSerialDataSource(application)
+    private data class CanRead(
+        val session: UsbConnectionState.Connected,
+        val signals: SignalState,
+        val timestampMs: Long?,
+    )
+
+    private val usbDataSource = UsbSerialDataSource(application, onBytesRead = ::receiveCanBytes)
     private val vehicleTelemetry = PlaceholderVehicleTelemetry()
     private val vehicleSignalAdapter = VehicleSignalAdapter()
     private val liveVehicleStateStabilizer = LiveVehicleStateStabilizer()
@@ -63,17 +68,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val parserLock = Any()
     private val signalMapper = SignalMapper(SignalDefinitions.specs)
     private val gearAdvisor = GearAdvisor()
-    private val antiStallAdvisor = AntiStallAdvisor()
     private val phoneOrientationDataSource = PhoneOrientationDataSource(application)
     private val tripTracker = TripTracker()
     private val tripHistoryRepository = TripHistoryRepository(application)
     private val lastVehicleSnapshotRepository = LastVehicleSnapshotRepository(application)
-    private val initialVehicleState =
-        lastVehicleSnapshotRepository.load() ?: vehicleTelemetry.state.value
+    private var savedFuelLiters = lastVehicleSnapshotRepository.loadEstimatedFuelLiters()
+    private val fuelLevelEstimator = FuelLevelEstimator(savedFuelLiters)
+    private val initialVehicleState = fuelLevelEstimator.applyEstimate(
+        lastVehicleSnapshotRepository.load() ?: vehicleTelemetry.state.value,
+    )
     @Volatile
-    private var lastCanFrameTimestampMs: Long? = null
-    @Volatile
-    private var latestSignalState = SignalState()
+    private var latestCanRead: CanRead? = null
+    private var liveConnection: UsbConnectionState.Connected? = null
     private var lastDiagnosticsPublishAtMs = 0L
     private var lastTripUiPublishAtMs = 0L
     private var lastSnapshotSaveAtMs = 0L
@@ -99,9 +105,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val gearGuidance: StateFlow<GearGuidance> = _gearGuidance.asStateFlow()
     private val _rpmSuitability = MutableStateFlow(RpmSuitabilityState())
     val rpmSuitability: StateFlow<RpmSuitabilityState> = _rpmSuitability.asStateFlow()
-    private val _antiStallGuidance = MutableStateFlow(AntiStallGuidance())
-    val antiStallGuidance: StateFlow<AntiStallGuidance> =
-        _antiStallGuidance.asStateFlow()
     private val _parkingSlopeGuidance = MutableStateFlow(ParkingSlopeGuidance())
     val parkingSlopeGuidance: StateFlow<ParkingSlopeGuidance> =
         _parkingSlopeGuidance.asStateFlow()
@@ -117,22 +120,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         usbDataSource.startMonitoring()
         phoneOrientationDataSource.start()
-        viewModelScope.launch(Dispatchers.Default) {
-            usbDataSource.bytes.collect { bytes ->
-                synchronized(parserLock) {
-                    val frames = parser.append(bytes)
-                    if (frames.isNotEmpty() &&
-                        connectionState.value is UsbConnectionState.Connected
-                    ) {
-                        latestSignalState = signalMapper.applyFrames(
-                            latestSignalState,
-                            frames,
-                        )
-                        lastCanFrameTimestampMs = frames.last().timestampMs
-                    }
-                }
-            }
-        }
         viewModelScope.launch {
             usbDataSource.refreshDevices()
         }
@@ -176,57 +163,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch(Dispatchers.Default) {
-            while (isActive) {
-                delay(VEHICLE_PUBLISH_INTERVAL_MS)
-                if (connectionState.value is UsbConnectionState.Connected) {
-                    val nowMs = monotonicNowMs()
-                    val signals = latestSignalState
-                    if (nowMs - lastDiagnosticsPublishAtMs >=
-                        DIAGNOSTICS_PUBLISH_INTERVAL_MS
-                    ) {
-                        lastDiagnosticsPublishAtMs = nowMs
-                        _signalState.value = signals
-                    }
-                    val rawState = vehicleSignalAdapter.merge(
-                        signals = signals,
-                        nowMs = nowMs,
-                    )
-                    publishVehicleState(
-                        state = liveVehicleStateStabilizer.stabilize(
-                            state = rawState,
-                            signals = signals,
-                            nowMs = nowMs,
-                        ),
-                        nowMs = nowMs,
-                    )
+            connectionState.collectLatest { state ->
+                if (state !is UsbConnectionState.Connected) return@collectLatest
+                while (isActive) {
+                    publishLatestCanState()
+                    delay(VEHICLE_PUBLISH_INTERVAL_MS)
                 }
             }
         }
         viewModelScope.launch {
             connectionState.collect { state ->
-                if (state is UsbConnectionState.Connected) {
-                    synchronized(parserLock) {
-                        parser.reset()
-                        latestSignalState = SignalState()
-                    }
-                    _signalState.value = SignalState()
-                    resetLiveState(VehicleState())
-                }
-                if (state is UsbConnectionState.Disconnected ||
-                    state is UsbConnectionState.NoDevice ||
-                    state is UsbConnectionState.Error
-                ) {
-                    finishTripAfterTelemetryLoss()
-                    lastVehicleSnapshotRepository.save(_vehicleState.value)
-                    synchronized(parserLock) {
-                        parser.reset()
-                        latestSignalState = SignalState()
-                    }
-                    _signalState.value = SignalState()
-                    resetLiveState(
-                        lastVehicleSnapshotRepository.load() ?: vehicleTelemetry.state.value,
-                    )
-                }
+                updateLiveConnection(state)
                 if (state is UsbConnectionState.PermissionDenied && lastAutoConnectDeviceId != null) {
                     autoConnectSuppressed = true
                 }
@@ -259,26 +206,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     @Synchronized
+    fun setFuelLevelLiters(liters: Double) {
+        fuelLevelEstimator.setRemainingLiters(liters)
+        saveFuelEstimate()
+        _vehicleState.value = fuelLevelEstimator.applyEstimate(_vehicleState.value)
+    }
+
+    private fun receiveCanBytes(
+        session: UsbConnectionState.Connected,
+        bytes: ByteArray,
+        length: Int,
+        timestampMs: Long,
+    ) {
+        synchronized(parserLock) {
+            if (connectionState.value !== session) return
+            val previous = latestCanRead?.takeIf { it.session === session } ?: run {
+                parser.reset()
+                CanRead(session, SignalState(), null).also { latestCanRead = it }
+            }
+            val frames = parser.append(bytes, length, timestampMs)
+            if (frames.isNotEmpty()) {
+                latestCanRead = CanRead(
+                    session,
+                    signalMapper.applyFrames(previous.signals, frames),
+                    timestampMs,
+                )
+            }
+        }
+    }
+
+    @Synchronized
+    private fun publishLatestCanState() {
+        val session = liveConnection ?: return
+        if (connectionState.value !== session) return
+        val read = latestCanRead?.takeIf { it.session === session } ?: return
+        val nowMs = monotonicNowMs()
+        if (nowMs - lastDiagnosticsPublishAtMs >= DIAGNOSTICS_PUBLISH_INTERVAL_MS) {
+            lastDiagnosticsPublishAtMs = nowMs
+            _signalState.value = read.signals
+        }
+        publishVehicleState(
+            state = liveVehicleStateStabilizer.stabilize(
+                state = vehicleSignalAdapter.merge(read.signals, nowMs),
+                signals = read.signals,
+                nowMs = nowMs,
+            ),
+            nowMs = nowMs,
+            lastCanFrameTimestampMs = read.timestampMs,
+        )
+    }
+
+    @Synchronized
+    private fun updateLiveConnection(state: UsbConnectionState) {
+        if (connectionState.value !== state) return
+        val session = state as? UsbConnectionState.Connected
+        if (liveConnection === session) return
+        if (liveConnection != null) {
+            finishTripAfterTelemetryLoss()
+            lastVehicleSnapshotRepository.save(_vehicleState.value)
+            saveFuelEstimate()
+        }
+        liveConnection = session
+        _signalState.value = SignalState()
+        resetLiveState(
+            if (session != null) VehicleState()
+            else lastVehicleSnapshotRepository.load() ?: vehicleTelemetry.state.value,
+        )
+    }
+
     private fun publishVehicleState(
         state: VehicleState,
         nowMs: Long,
+        lastCanFrameTimestampMs: Long? = null,
     ) {
-        val derivedState = vehicleStateDeriver.derive(
-            state = state,
-            nowMs = nowMs,
-            lastCanFrameTimestampMs = lastCanFrameTimestampMs,
+        val derivedState = fuelLevelEstimator.update(
+            vehicleStateDeriver.derive(state, nowMs, lastCanFrameTimestampMs),
         )
         _vehicleState.value = derivedState
-        // A short CAN scheduling gap is not a stop. AutoDisplayAdvisor keeps
-        // the previous mode when speed is temporarily unavailable; the mode is
-        // reset to VEHICLE only by the real connection/session reset path.
         _autoDisplayMode.value = autoDisplayAdvisor.update(
             speedKph = derivedState.speedKphPrecise,
             isSpeedAvailable = derivedState.isSpeedSignalAvailable,
             nowMs = nowMs,
-            sampleTimestampMs = latestSignalState.timestampMs(
-                SignalDefinitions.vehicleSpeedKph,
-            ),
         )
         _gearGuidance.value = gearAdvisor.update(
             input = GearAdvisorInput.from(derivedState),
@@ -287,14 +295,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _rpmSuitability.value = RpmSuitabilityAdvisor.calculate(
             state = derivedState,
             guidance = _gearGuidance.value,
-        )
-        _antiStallGuidance.value = antiStallAdvisor.update(
-            state = derivedState,
-            roadPitchDegrees = ParkingSlopeAdvisor.vehiclePitchDegrees(
-                phoneOrientation.value.rollDegrees
-                    .takeIf { phoneOrientation.value.isSensorAvailable },
-            ),
-            nowMs = nowMs,
         )
         _parkingSlopeGuidance.value = ParkingSlopeAdvisor.evaluate(
             phonePitchDegrees = phoneOrientation.value.pitchDegrees
@@ -323,13 +323,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             nowMs - lastSnapshotSaveAtMs >= SNAPSHOT_SAVE_INTERVAL_MS
         ) {
             lastSnapshotSaveAtMs = nowMs
+            saveFuelEstimate()
             viewModelScope.launch(Dispatchers.IO) {
                 lastVehicleSnapshotRepository.save(derivedState)
             }
         }
     }
 
-    @Synchronized
     private fun finishTripAfterTelemetryLoss() {
         val nowMs = monotonicNowMs()
         tripTracker.finishNow(
@@ -337,6 +337,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             monotonicNowMs = nowMs,
             epochNowMs = System.currentTimeMillis(),
         )?.let(::recordCompletedTrip)
+    }
+
+    private fun saveFuelEstimate() {
+        val liters = fuelLevelEstimator.remainingLiters ?: return
+        if (liters == savedFuelLiters) return
+        lastVehicleSnapshotRepository.saveEstimatedFuelLiters(liters)
+        savedFuelLiters = liters
     }
 
     private fun recordCompletedTrip(completed: TripSummary) {
@@ -348,12 +355,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun resetLiveState(state: VehicleState) {
         gearAdvisor.reset()
-        antiStallAdvisor.reset()
         liveVehicleStateStabilizer.reset()
         vehicleStateDeriver.reset()
         autoDisplayAdvisor.reset()
+        fuelLevelEstimator.resetCounter()
         _autoDisplayMode.value = AutoDisplayMode.VEHICLE
-        lastCanFrameTimestampMs = null
         publishVehicleState(
             state = state,
             nowMs = monotonicNowMs(),
@@ -363,7 +369,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun monotonicNowMs(): Long =
         System.nanoTime() / NANOS_PER_MILLISECOND
 
+    @Synchronized
     override fun onCleared() {
+        saveFuelEstimate()
         phoneOrientationDataSource.stop()
         usbDataSource.close()
     }

@@ -13,42 +13,54 @@ class RpmSuitabilityAdvisorTest {
     )
 
     @Test
-    fun marksMatchedDieselOperatingBandAsOptimal() {
+    fun marksNormalRpmAsNormalWithOrWithoutDownshiftAdvice() {
         val result = RpmSuitabilityAdvisor.calculate(
             runningState,
-            guidance(currentGear = 3, preferredGear = 3),
+            GearGuidance(),
         )
-        assertEquals(RpmSuitabilityZone.OPTIMAL, result.zone)
-        assertEquals(3, result.estimatedCurrentGear)
+        val downshift = RpmSuitabilityAdvisor.calculate(
+            runningState,
+            GearGuidance(shiftDirection = ShiftDirection.DOWN),
+        )
+        assertEquals(RpmSuitabilityZone.NORMAL, result.zone)
+        assertEquals(RpmSuitabilityZone.NORMAL, downshift.zone)
     }
 
     @Test
-    fun distinguishesApproachingAndConfirmedUpshift() {
-        val approaching = RpmSuitabilityAdvisor.calculate(
+    fun marksAnActionableUpshiftAsYellowWithoutHighRpm() {
+        val result = RpmSuitabilityAdvisor.calculate(
             runningState,
-            guidance(currentGear = 2, preferredGear = 3),
+            GearGuidance(shiftDirection = ShiftDirection.UP),
         )
-        assertEquals(RpmSuitabilityZone.HIGH_MARGIN, approaching.zone)
-
-        val confirmed = RpmSuitabilityAdvisor.calculate(
-            runningState,
-            guidance(currentGear = 2, preferredGear = 3, shift = ShiftDirection.UP),
-        )
-        assertEquals(RpmSuitabilityZone.TOO_HIGH, confirmed.zone)
+        assertEquals(RpmSuitabilityZone.SHIFT_UP, result.zone)
+        assertEquals(1_650, result.shiftStartRpm)
     }
 
-    private fun guidance(
-        currentGear: Int,
-        preferredGear: Int,
-        shift: ShiftDirection = ShiftDirection.NONE,
-    ) = GearGuidance(
-        estimate = GearEstimate(
-            forwardGear = currentGear,
-            lastStableGear = currentGear,
-            status = GearEstimateStatus.COUPLED,
-            confidence = 0.9f,
-        ),
-        preferredGear = preferredGear,
-        shiftDirection = shift,
-    )
+    @Test
+    fun strongerDemandRaisesTheShiftBandAndKeepsHighRpmThreshold() {
+        val lightLoad = RpmSuitabilityAdvisor.calculate(
+            runningState.copy(engineRpmPrecise = 2_700.0),
+            GearGuidance(),
+        )
+        val highLoad = RpmSuitabilityAdvisor.calculate(
+            runningState.copy(engineRpmPrecise = 2_700.0, acceleratorPedalPercent = 100f),
+            GearGuidance(),
+        )
+        val highRpm = RpmSuitabilityAdvisor.calculate(
+            runningState.copy(engineRpmPrecise = 4_000.0, acceleratorPedalPercent = 100f),
+            GearGuidance(),
+        )
+        assertEquals(RpmSuitabilityZone.SHIFT_UP, lightLoad.zone)
+        assertEquals(RpmSuitabilityZone.NORMAL, highLoad.zone)
+        assertEquals(RpmSuitabilityZone.HIGH, highRpm.zone)
+    }
+
+    @Test
+    fun missingRpmDisablesTheGaugeBands() {
+        val result = RpmSuitabilityAdvisor.calculate(
+            runningState.copy(isEngineRpmSignalAvailable = false),
+            GearGuidance(),
+        )
+        assertEquals(RpmSuitabilityZone.UNAVAILABLE, result.zone)
+    }
 }

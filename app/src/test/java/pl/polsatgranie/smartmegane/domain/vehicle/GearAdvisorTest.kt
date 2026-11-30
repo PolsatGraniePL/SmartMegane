@@ -70,6 +70,47 @@ class GearAdvisorTest {
     }
 
     @Test
+    fun clutchReleaseRequiresNewRatioEvidenceEvenInTheSameGear() {
+        val advisor = GearAdvisor()
+        val second = input(speedKph = 31.92, engineRpm = 2_000.0)
+        advisor.update(second, nowMs = 0L)
+        advisor.update(second, nowMs = 100L)
+        assertEquals(2, advisor.update(second, nowMs = 200L).estimate.forwardGear)
+        advisor.update(second.copy(clutchPressed = true), nowMs = 300L)
+
+        assertNull(advisor.update(second, nowMs = 400L).estimate.forwardGear)
+        advisor.update(second, nowMs = 500L)
+        assertEquals(2, advisor.update(second, nowMs = 600L).estimate.forwardGear)
+    }
+
+    @Test
+    fun coupledGearPersistsThroughSmallRatioVariationWhileBraking() {
+        val advisor = GearAdvisor()
+        val third = input(speedKph = 47.0, engineRpm = 2_000.0)
+        advisor.update(third, nowMs = 0L)
+        advisor.update(third, nowMs = 100L)
+        assertEquals(3, advisor.update(third, nowMs = 200L).estimate.forwardGear)
+
+        val braking = third.copy(speedKph = 44.18, brakePressed = true)
+        val result = advisor.update(braking, nowMs = 240L)
+
+        assertEquals(3, result.estimate.forwardGear)
+        assertEquals(ShiftDirection.NONE, result.shiftDirection)
+    }
+
+    @Test
+    fun cannotInferForwardGearWithoutClutchState() {
+        val advisor = GearAdvisor()
+        val moving = input(speedKph = 47.0, engineRpm = 2_000.0).copy(clutchPressed = null)
+        advisor.update(moving, nowMs = 0L)
+        advisor.update(moving, nowMs = 200L)
+        val result = advisor.update(moving, nowMs = 400L)
+
+        assertNull(result.estimate.forwardGear)
+        assertEquals(GearEstimateStatus.SIGNAL_UNAVAILABLE, result.estimate.status)
+    }
+
+    @Test
     fun implausibleNeutralCoastRatioIsAmbiguous() {
         val advisor = GearAdvisor()
         val result = advisor.update(
