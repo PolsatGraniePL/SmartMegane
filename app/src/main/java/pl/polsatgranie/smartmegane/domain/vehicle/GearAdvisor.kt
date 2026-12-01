@@ -40,6 +40,7 @@ data class GearGuidance(
     val confidence: Float = 0f,
     val revMatchGear: Int? = null,
     val revMatchConfidence: Float = 0f,
+    val upshiftStartRpm: Int? = null,
 ) {
     val displayGear: String?
         get() = if (estimate.status == GearEstimateStatus.REVERSE) {
@@ -106,6 +107,7 @@ object MeganeIiK9kTl4001Profile {
 
     const val MAX_ENGINE_TORQUE_NM = 240.0
     const val MAX_FORWARD_GEAR = 6
+    const val PEAK_POWER_RPM = 4_000
 
     fun predictedRpm(speedKph: Double, gear: Int): Double? =
         kphPer1000Rpm.getOrNull(gear - 1)
@@ -131,6 +133,32 @@ internal object GearRecommendationCalculator {
         val predictedRpm: Double,
         val score: Double,
     )
+
+    fun driverDemand(acceleratorPercent: Float?, requestedTorqueNm: Int?): Double? {
+        val acceleratorLoad = acceleratorPercent
+            ?.toDouble()
+            ?.let { ((it - 5.0) / 75.0).coerceIn(0.0, 1.0) }
+        val torqueLoad = requestedTorqueNm
+            ?.let { (it / MeganeIiK9kTl4001Profile.MAX_ENGINE_TORQUE_NM).coerceIn(0.0, 1.0) }
+        return listOfNotNull(acceleratorLoad, torqueLoad).maxOrNull()
+    }
+
+    fun minimumRpmAfterUpshift(load: Double): Double =
+        1_100.0 + 450.0 * load.coerceIn(0.0, 1.0)
+
+    fun upshiftStartRpm(load: Double, currentGear: Int?): Int {
+        if (currentGear == MeganeIiK9kTl4001Profile.MAX_FORWARD_GEAR) {
+            return MeganeIiK9kTl4001Profile.PEAK_POWER_RPM
+        }
+        val baseShiftRpm = 1_800.0 + 1_250.0 * load.coerceIn(0.0, 1.0).pow(1.4)
+        val ratios = MeganeIiK9kTl4001Profile.kphPer1000Rpm
+        val minBeforeShift = if (currentGear != null && currentGear in 1 until ratios.size) {
+            minimumRpmAfterUpshift(load) * ratios[currentGear] / ratios[currentGear - 1]
+        } else {
+            0.0
+        }
+        return max(baseShiftRpm, minBeforeShift).roundToInt()
+    }
 
     fun calculate(
         speedKph: Double,
@@ -411,11 +439,14 @@ class GearAdvisor {
         }
 
         val currentGear = estimate.forwardGear
+        val upshiftStartRpm = GearRecommendationCalculator.upshiftStartRpm(load, currentGear)
+        val upshiftReady = rpm != null && rpm >= upshiftStartRpm &&
+            acceptedModel.targetRpm >= GearRecommendationCalculator.minimumRpmAfterUpshift(load)
         val requestedDirection = if (currentGear == null) {
             ShiftDirection.NONE
         } else {
             when {
-                acceptedModel.gear > currentGear -> ShiftDirection.UP
+                acceptedModel.gear > currentGear && upshiftReady -> ShiftDirection.UP
                 acceptedModel.gear < currentGear -> ShiftDirection.DOWN
                 else -> ShiftDirection.NONE
             }
@@ -506,6 +537,7 @@ class GearAdvisor {
                 revMatchAvailable && revMatchConfidence >= MIN_REV_MATCH_CONFIDENCE
             },
             revMatchConfidence = revMatchConfidence,
+            upshiftStartRpm = upshiftStartRpm,
         )
     }
 
@@ -727,19 +759,12 @@ class GearAdvisor {
         input: GearAdvisorInput,
         speedKph: Double?,
     ): Double {
-        val throttleLoad = input.acceleratorPercent
-            ?.toDouble()
-            ?.let { ((it - 5.0) / 75.0).coerceIn(0.0, 1.0) }
-        val torqueLoad = input.requestedTorqueNm
-            ?.toDouble()
-            ?.let {
-                (max(0.0, it) / MeganeIiK9kTl4001Profile.MAX_ENGINE_TORQUE_NM)
-                    .coerceIn(0.0, 1.0)
-            }
         val accelerationLoad =
             ((filteredAccelerationMps2 - 0.05) / 1.20).coerceIn(0.0, 1.0)
-        val measured = listOfNotNull(throttleLoad, torqueLoad)
-            .maxOrNull()
+        val measured = GearRecommendationCalculator.driverDemand(
+            input.acceleratorPercent,
+            input.requestedTorqueNm,
+        )
         val rawLoad = max(
             measured ?: if ((speedKph ?: 0.0) < 5.0) 0.22 else 0.12,
             accelerationLoad,

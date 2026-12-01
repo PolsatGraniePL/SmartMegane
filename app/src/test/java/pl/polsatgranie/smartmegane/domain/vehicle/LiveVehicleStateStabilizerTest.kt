@@ -85,43 +85,59 @@ class LiveVehicleStateStabilizerTest {
     }
 
     @Test
-    fun wipersAppearAfterTwoFramesBeforeEngineStartAndDisappearWhenSignalExpires() {
+    fun wipersRequireFreshRunningRpmAndFreshRecognizedMode() {
         val mapper = SignalMapper(SignalDefinitions.specs)
         val adapter = VehicleSignalAdapter()
         val stabilizer = LiveVehicleStateStabilizer()
         var signals = SignalState()
 
-        fun receive(code: Int, timeMs: Long) {
-            val data = ByteArray(8).apply { this[2] = (code shl 5).toByte() }
+        fun receiveMode(code: Int, timeMs: Long) {
+            val data = ByteArray(8).apply {
+                this[2] = (code shl 5).toByte()
+                this[5] = 0x01 // The same frame may report its engine-running bit.
+            }
             signals = mapper.applyFrame(signals, CanFrame(0x35D, data.size, data, timeMs))
+        }
+
+        fun receiveRpm(rpm: Int, timeMs: Long) {
+            val encodedRpm = rpm * 8
+            val data = ByteArray(8).apply {
+                this[0] = (encodedRpm ushr 8).toByte()
+                this[1] = encodedRpm.toByte()
+                this[7] = 0x02
+            }
+            signals = mapper.applyFrame(signals, CanFrame(0x181, data.size, data, timeMs))
         }
 
         fun at(nowMs: Long): VehicleState =
             stabilizer.stabilize(adapter.merge(signals, nowMs), signals, nowMs)
 
-        receive(7, 100L)
+        receiveMode(7, 100L)
         assertFalse(at(100L).isActive(VehicleIndicator.WIPERS))
-        assertFalse(at(150L).isActive(VehicleIndicator.WIPERS))
-        receive(0, 200L)
+        receiveRpm(0, 200L)
+        receiveMode(7, 200L)
         assertFalse(at(200L).isActive(VehicleIndicator.WIPERS))
+        assertEquals(7, (signals.get(SignalDefinitions.wipersMode) as SignalValue.Enum).code)
 
-        receive(1, 300L)
-        assertFalse(at(300L).isActive(VehicleIndicator.WIPERS))
-        assertFalse(at(350L).isActive(VehicleIndicator.WIPERS))
-        receive(1, 400L)
-        val intermittent = at(400L)
+        receiveRpm(800, 300L)
+        receiveMode(1, 300L)
+        val intermittent = at(300L)
         assertTrue(intermittent.isActive(VehicleIndicator.WIPERS))
         assertEquals(WiperMode.INTERMITTENT, intermittent.wiperMode)
-        assertFalse(at(2_401L).isActive(VehicleIndicator.WIPERS))
+        val staleRpm = at(801L)
+        assertEquals(800, staleRpm.engineRpm)
+        assertFalse(staleRpm.isActive(VehicleIndicator.WIPERS))
 
-        receive(6, 2_600L)
-        assertFalse(at(2_600L).isActive(VehicleIndicator.WIPERS))
-        receive(6, 2_700L)
-        assertEquals(WiperMode.LOW, at(2_700L).wiperMode)
-        receive(0, 2_800L)
-        at(2_800L)
-        receive(0, 2_900L)
-        assertFalse(at(2_900L).isActive(VehicleIndicator.WIPERS))
+        receiveRpm(800, 2_301L)
+        assertFalse(at(2_301L).isActive(VehicleIndicator.WIPERS))
+        receiveMode(6, 2_400L)
+        assertEquals(WiperMode.LOW, at(2_400L).wiperMode)
+        receiveMode(3, 2_500L)
+        assertFalse(at(2_500L).isActive(VehicleIndicator.WIPERS))
+        receiveMode(7, 2_600L)
+        assertEquals(WiperMode.HIGH, at(2_600L).wiperMode)
+        receiveRpm(0, 2_700L)
+        assertFalse(at(2_700L).isActive(VehicleIndicator.WIPERS))
     }
 
     private fun speedState(speed: Double) = VehicleState(

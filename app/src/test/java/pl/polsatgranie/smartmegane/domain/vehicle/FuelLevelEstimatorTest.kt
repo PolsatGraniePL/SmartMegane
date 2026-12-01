@@ -3,6 +3,7 @@ package pl.polsatgranie.smartmegane.domain.vehicle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FuelLevelEstimatorTest {
@@ -16,6 +17,54 @@ class FuelLevelEstimatorTest {
         assertNull(state.fuelLevelEstimatedLiters)
         assertNull(state.fuelLevelEstimatedPercent)
         assertFalse(state.isLowFuelWarningActive)
+        assertFalse(state.isActive(VehicleIndicator.LOW_FUEL))
+    }
+
+    @Test
+    fun reserveIndicatorUsesEstimatedLitersWithoutFakingTheFactorySignal() {
+        val estimator = FuelLevelEstimator(6.01)
+        assertFalse(estimator.applyEstimate(VehicleState()).isActive(VehicleIndicator.LOW_FUEL))
+
+        estimator.setRemainingLiters(6.0)
+        val reserve = estimator.applyEstimate(VehicleState())
+        assertTrue(reserve.isFuelReserveEstimated)
+        assertTrue(reserve.isActive(VehicleIndicator.LOW_FUEL))
+        assertFalse(reserve.isLowFuelWarningActive)
+
+        val factoryWarning = VehicleState(isLowFuelWarningActive = true)
+        assertTrue(factoryWarning.isActive(VehicleIndicator.LOW_FUEL))
+    }
+
+    @Test
+    fun approximateGaugeMapsEmptyReserveAndQuarterMarksToLiters() {
+        val marks = listOf(
+            0f to 0.0,
+            FuelLevelEstimator.RESERVE_GAUGE_POSITION to FuelLevelEstimator.RESERVE_LITERS,
+            0.25f to 15.0,
+            0.5f to 30.0,
+            0.75f to 45.0,
+            1f to 60.0,
+        )
+
+        marks.forEach { (position, liters) ->
+            assertEquals(liters, FuelLevelEstimator.litersForGaugePosition(position), 0.0)
+            assertEquals(position, FuelLevelEstimator.gaugePositionForLiters(liters), 0f)
+        }
+        assertEquals(0.0, FuelLevelEstimator.litersForGaugePosition(-0.01f), 0.0)
+        assertEquals(60.0, FuelLevelEstimator.litersForGaugePosition(1.01f), 0.0)
+    }
+
+    @Test
+    fun settingNeedleAtReserveStartsTheEstimateAndConsumptionLowersIt() {
+        val estimator = FuelLevelEstimator(null)
+        estimator.setRemainingLiters(
+            FuelLevelEstimator.litersForGaugePosition(FuelLevelEstimator.RESERVE_GAUGE_POSITION),
+        )
+        assertTrue(estimator.applyEstimate(VehicleState()).isFuelReserveEstimated)
+        estimator.update(sample(count = 100, timestampMs = 100L))
+        val state = estimator.update(sample(count = 110, timestampMs = 200L))
+
+        assertEquals(6.0 - 10.0 / 12_500.0, state.fuelLevelEstimatedLiters!!, 1e-9)
     }
 
     @Test

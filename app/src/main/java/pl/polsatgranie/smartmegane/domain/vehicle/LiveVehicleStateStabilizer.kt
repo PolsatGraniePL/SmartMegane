@@ -65,19 +65,11 @@ class LiveVehicleStateStabilizer {
 
         val doorsLocked = stableBoolean(SignalDefinitions.doorsLocked, state.areDoorsLocked)
         val trunkLocked = stableBoolean(SignalDefinitions.trunkLocked, state.isTrunkLocked)
-        val wiperKey = SignalDefinitions.wipersMode
-        val wiperMode = if (state.isWiperModeSignalAvailable) {
-            stableBodyValue(
-                key = wiperKey,
-                raw = state.wiperMode,
-                timestampMs = signals.timestampMs(wiperKey),
-                direct = engineActuallyRunning,
-                default = WiperMode.OFF,
-            )
-        } else {
-            bodySlots.remove(wiperKey.id)
-            WiperMode.OFF
-        }
+        // The 35D mode can repeat while stopped. The indicator needs fresh
+        // measured RPM because the held RPM and 35D running bit can lag.
+        val wiperModeAvailable = state.isWiperModeSignalAvailable &&
+            state.isEngineRpmSignalAvailable &&
+            (state.engineRpmPrecise ?: 0.0) >= ENGINE_RUNNING_RPM
 
         return state.copy(
             engineRpm = rpm?.roundToInt() ?: 0,
@@ -158,7 +150,8 @@ class LiveVehicleStateStabilizer {
                 SignalDefinitions.electronicFault,
                 state.isElectronicFaultActive,
             ),
-            wiperMode = wiperMode,
+            wiperMode = if (wiperModeAvailable) state.wiperMode else WiperMode.OFF,
+            isWiperModeSignalAvailable = wiperModeAvailable,
         )
     }
 

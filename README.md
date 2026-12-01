@@ -53,7 +53,7 @@ Podłącz adapter podczas otwartej aplikacji i zaakceptuj zgodę USB. Zielona kr
 Kokpit ma jedną wspólną powierzchnię z ciemnym tłem o subtelnej głębi. Preferencja właściciela to prostota znana z cyfrowych liczników Tesli/BYD: duża cyfra prędkości i małe szare `km/h`, bez imitacji analogowych zegarów i bez trzech obramowanych paneli. Wczesne szkice pokazywały rozmieszczenie, a nie oczekiwane kolory czy kształty 1:1. Priorytety to czytelność w małym oknie, mało napisów, rozpoznawalne ikony i krótkie animacje.
 
 - **Góra** – jedna listwa z kierunkowskazami i światłami. W prawym górnym rogu jest lokalna godzina telefonu w stylu temperatury i przebiegu. Poświata kierunkowskazów podąża za krawędziami i fazą sygnału CAN.
-- **Lewa krawędź** – obracająca się krawędź tarczy RPM ze stałym znacznikiem. Zielony zakres jest na dole, żółty wskazuje zakres zmiany biegu, czerwony jest u góry. Tarcza pokazuje też szacowany aktualny bieg, a cel zmiany ma osobną strzałkę.
+- **Lewa krawędź** – płaski pionowy pasek RPM przewija się pod stałym znacznikiem. Zielony zakres jest na dole, żółty wskazuje zakres zmiany biegu, czerwony jest u góry. Przy pasku widać szacowany aktualny bieg i osobną strzałkę zmiany.
 - **Dół** – temperatura zewnętrzna po lewej, przebieg po prawej, pod nimi paliwo, kropka USB i temperatura płynu. **Samochód** pokazuje liczby paliwa i temperatury na paskach przy zachowaniu ich szerokości.
 - **Kontrolki** – wyśrodkowane i oddzielone od przebiegu. Czerwone i ostrzegawcze żółte mają odpowiednią poświatę krawędzi. Awaryjne mają własną ikonę wśród kontrolek, gdy oba kierunkowskazy są aktywne. Odryglowanie bierze stan zamków z CAN, również wtedy, gdy samochód sam rygluje drzwi po ruszeniu.
 - **Auto od góry** – sylwetka konkretnego Grandtoura: długa kabina, relingi, rozpoznawalne kombi, ograniczone detale maski i przedniej szyby. Punktem odniesienia były rzut techniczny z czterech stron i zdjęcie ciemnego Mégane z przodu pod kątem. Drzwi i klapa są animowane, grafika przewiduje też stan szyb. Dawne warianty wyglądały zbyt owalnie lub miały przesadzone lampy i romb.
@@ -61,7 +61,7 @@ Kokpit ma jedną wspólną powierzchnię z ciemnym tłem o subtelnej głębi. Pr
 
 Początkowy katalog kontrolek obejmował STOP, ciśnienie oleju, przegrzanie, układ hamulcowy, ręczny, ładowanie, airbag, serwis, silnik/wtrysk/emisje, ABS, ESP/ASR, rezerwę, świece żarowe i pas kierowcy. Do listy doszły usterka elektroniki, dezaktywacja airbagu pasażera, polecenie ogrzewania tylnej szyby, zamki i awaryjne. Część to pola modelu bez potwierdzonego źródła CAN. Dotyczy to STOP, oleju, awarii układu hamulcowego, ładowania, ogólnej usterki airbagu, przeglądu, awarii silnika/ABS/ESP, świec, szyb i fabrycznej rezerwy. Pole `serviceStatusRaw` pozostaje diagnostyczne. Oszacowany poziom paliwa ma czerwony pasek przy `≤6 l`. Przegrzanie jest wyliczane od `110°C`, a kolor paska płynu zmienia się od `105°C`.
 
-**Wycieraczki:** niebieska kontrolka pojawia się wśród kontrolek przy aktywnym trybie przednich wycieraczek. Przed rozruchem zmiana wymaga dwóch zgodnych próbek z różnych ramek `35D`. Podczas pracy silnika wystarczy świeża próbka. Brak ważnego odczytu przez 2 s wygasza kontrolkę. Kod `6` obejmuje pojedyncze przetarcie i wolny bieg.
+**Wycieraczki:** niebieska kontrolka pojawia się przy aktywnym trybie z `35D` oraz świeżym pomiarze co najmniej 450 RPM. Przy zgaszonym silniku surowy kod `35D` nadal widać w diagnostyce. Kod `6` obejmuje pojedyncze przetarcie i wolny bieg.
 
 ### Zakładki i manetka
 
@@ -70,7 +70,7 @@ Początkowy katalog kontrolek obejmował STOP, ciśnienie oleju, przegrzanie, uk
 | **Auto** (dawniej „Automat”) | Domyślna. Automatycznie zmienia samochód na prędkościomierz. Po podróży może przez 15 s pokazać podsumowanie. |
 | **Samochód** (dawniej „Auto”) | Rzut samochodu również w ruchu, ze wskaźnikami skrętu i nachylenia przy dostępnych danych. Precyzyjne poziomy na dolnych paskach i liczba RPM przy tarczy. |
 | **Prędkość** | Prędkościomierz także na postoju. |
-| **Paliwo** | Szacunkowy poziom, zasięg, zużyte paliwo oraz chwilowe i średnie spalanie. Opcja **Ustaw stan zbiornika** zapisuje liczbę litrów lub pełne tankowanie. |
+| **Paliwo** | Szacunkowy poziom, zasięg, zużyte paliwo oraz chwilowe i średnie spalanie. W opcji **Ustaw stan zbiornika** dotknij skali w miejscu odpowiadającym wskazówce auta lub wybierz pełne tankowanie. |
 | **Podróż** | Bieżący czas, dystans, czasy jazdy i postoju oraz statystyki z dostępnych odczytów. |
 | **Historia** | Lokalna lista z datami i ekranem szczegółów. Przydatna także po odłączeniu USB. |
 | **Diagnostyka** | Ukryta. Pokazuje stan USB, pola API, estymację biegu i RPM, nachylenie i telefon, podróż oraz zdekodowane sygnały z czasami próbek. Etykiety i znane stany są po polsku, a identyfikatory techniczne zostają jako odniesienie. To podgląd ostatniego stanu sygnałów, bez historii każdej surowej ramki. |
@@ -81,7 +81,7 @@ Przyciski komputera pokładowego to `60D b7.bit0` i `b7.bit1`. Kod łączy je w 
 
 ### Co dokładnie przełącza AUTO
 
-`AutoDisplayAdvisor` wybiera licznik przy świeżej prędkości powyżej **0,15 km/h**, także przy toczeniu. Po około **300 ms** świeżych odczytów postoju środek łagodnie przechodzi na samochód. W tym czasie licznik może pokazać zero. Brak ważnego odczytu przerywa potwierdzanie postoju, zachowuje widok i pokazuje kreskę na liczniku. Zerwanie sesji USB resetuje selektor.
+`AutoDisplayAdvisor` wybiera licznik przy świeżej prędkości powyżej **0,15 km/h**, także przy toczeniu. Toczenie poniżej 1 km/h jest wyświetlane jako `<1`, a od 1 km/h licznik pokazuje pełne wartości po zaokrągleniu. Po około **300 ms** świeżych odczytów postoju środek łagodnie przechodzi na samochód. Brak ważnego odczytu przerywa potwierdzanie postoju, zachowuje widok i pokazuje kreskę na liczniku. Zerwanie sesji USB resetuje selektor.
 
 ## Architektura i płynność
 
@@ -175,7 +175,9 @@ Dla 1–6 obecnie nie ma w CAN potwierdzonego odczytu wybranego biegu. `GearAdvi
 
 Na kokpicie duża liczba oznacza **szacowany aktualny bieg**. Strzałka z małą liczbą wskazuje zalecany kierunek i docelowy bieg. Wsteczny daje **`R`** z bitu CAN. Przy rozłączonym sprzęgle i niewystarczającej pewności estymator może ukryć numer. Przełożenia, opony, obciążenie i pochylenie wpływają na dokładność estymacji i zalecenia.
 
-Lewy wskaźnik obraca się ze wzrostem obrotów. Zielony oznacza zwykły zakres, żółty pojawia się od **2200–3100 RPM** w zależności od obciążenia lub wcześniej przy zaleceniu zmiany w górę, a czerwony od **4000 RPM**, w okolicy maksymalnej mocy K9K 1.5 dCi 105. Aktualna mapa nie zawiera potwierdzonego pomiaru ciśnienia doładowania. [Karta techniczna Renault Mégane 1.5 dCi 105, s. 10](https://cache.pressmailing.net/content/a7254dcf-8591-42d9-8cb1-2798ef4ba4c7/Renault_f_ges.pdf#page=10)
+Przy spokojnej jeździe żółta strefa zaczyna się około **1800–2000 RPM** na biegach 2–5. Próg rośnie wraz z zapotrzebowaniem na moment i gdy po zmianie kolejne przełożenie zostawiłoby zbyt niskie obroty. Przy 1900 RPM przejście z 1. na 2. oznacza około 990 RPM po zmianie, a z 4. na 5. około 1490 RPM przy tej samej prędkości. Czerwony zakres zaczyna się od **4000 RPM**. Renault podaje maksymalny moment **240 Nm przy 2000 RPM** oraz maksymalną moc przy **4000 RPM**. [Karta techniczna Renault Mégane 1.5 dCi 105, s. 10](https://cache.pressmailing.net/content/a7254dcf-8591-42d9-8cb1-2798ef4ba4c7/Renault_f_ges.pdf#page=10)
+
+Zmiana progu korzysta z bieżącego obciążenia i przewidywanych obrotów po zmianie. Historia przejazdów przechowuje łączne zużycie i średnie obroty. Ocena spalania poszczególnych biegów wymaga próbek z porównywalnych odcinków z zapisanym biegiem, prędkością, obciążeniem i nachyleniem.
 
 ### Kąt skrętu
 
@@ -200,7 +202,7 @@ Górna linia pokazuje oś poprzeczną, prawa wzdłużną. Są proste, statyczne,
 - Dystans jest całką prędkości po czasie podczas pracy silnika, z ograniczeniem skoku czasu do 2 s. Próg statystyki ruchu to 1 km/h. Pole CAN `distanceSinceStartMeters` jest odczytywane osobno w API. Historia zawiera datę startu i końca, czas jazdy/postoju, dystans, średnią/z ruchu/maksymalną prędkość, RPM, temperatury, stan paliwa start/koniec, zużycie, gaz, zdarzenia dynamiczne, ekstremalne pochylenia i przebieg start/koniec. `TripHistoryRepository` zapisuje JSON w `SharedPreferences` (`trip_history`, `trips`), do 250 najnowszych przejazdów.
 - `551 b1 / 12500` L to cykliczny licznik. `TripTracker` liczy różnicę dla nowego czasu próbki, obsługuje zawinięcie co `256 / 12500` L i filtruje chwilowe L/h. Średnia w L/100 km jest wyliczana od 0,03 km, a chwilowe L/100 km od 5 km/h. Właściciel zgłosił średnią `0,0 L/100 km` po ok. 6 minutach jazdy. Skala użyta w kodzie pochodzi z pomiarów Clio III. Jej dokładność, ciągłość licznika i wartości po rozruchu wymagają potwierdzenia na tym Mégane. [Pomiary CAN Renault Clio III](https://x0r.fr/blog/39)
 - Czujnik paliwa jest połączony przewodem z zestawem wskaźników, który wylicza poziom i rezerwę. AiM wymienia też kanał poziomu paliwa w profilu CAN dla Clio III i Mégane II, z dostępnością zależną od wariantu. W oznaczonym nagraniu z tego auta marker E44 ma `551 b5 = 0x7A` (122) przy wskazówce tuż pod połową. Dawna skala `122 / 255` daje 47,8%. To jeden punkt odniesienia. Rozstrzygający będzie zapis przed i po tankowaniu, w obu przypadkach od chwili przed włączeniem zapłonu. [Instrukcja serwisowa Renault, rozdział 83A](https://cargeek.live/docs/Renault_MEGANE_II_FullElectrical_ManualService.pdf) · [AiM Renault CAN 1.04](https://www.aim-sportline.com/download/ecu/stock/renault/RenaultClio3_2006-2012%2BMegane2_2002-2010_104_eng.pdf)
-- Aplikacja oblicza szacunek od ilości wpisanej w zakładce **Paliwo** i odejmuje zarejestrowane zużycie z `551 b1`. Skrót **Zatankowano do pełna** przyjmuje 60 l. Po jeździe bez adaptera lub po częściowym tankowaniu trzeba skorygować ilość ręcznie. Zasięg używa średniego spalania bieżącej podróży.
+- Aplikacja zapisuje szacunek wybrany przez dotknięcie skali w zakładce **Paliwo** i odejmuje zarejestrowane zużycie z `551 b1`. Granica czerwonej strefy odpowiada około **6 l**, środek **30 l**, a skrót **Do pełna** ustawia **60 l**. Przy 6 l lub mniej pojawia się pompa z ostrzeżeniami i podpis **Szacowana rezerwa**. Po tankowaniu zaktualizuj położenie fabrycznej wskazówki. Skala w aplikacji przybliża położenie, a zasięg korzysta ze średniego spalania bieżącej podróży. [Instrukcja serwisowa Renault, rozdział 83A-30](https://cargeek.live/docs/Renault_MEGANE_II_FullElectrical_ManualService.pdf#page=109)
 - `LastVehicleSnapshotRepository` zapisuje w `SharedPreferences` (`last_vehicle_snapshot`) temperatury, przebieg, dostępny licznik wieku i własny szacunek paliwa. Ostatnie dostępne odczyty są widoczne po rozłączeniu i ponownym otwarciu aplikacji. Wcześniejszy zapis paliwa z niepotwierdzonego pola CAN jest pomijany.
 
 ## Emulator

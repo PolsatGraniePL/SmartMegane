@@ -1,6 +1,5 @@
 package pl.polsatgranie.smartmegane.domain.vehicle
 
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 enum class RpmSuitabilityZone(val label: String) {
@@ -12,8 +11,8 @@ enum class RpmSuitabilityZone(val label: String) {
 
 data class RpmSuitabilityState(
     val currentRpm: Int = 0,
-    val shiftStartRpm: Int = 2_200,
-    val highStartRpm: Int = 4_000,
+    val shiftStartRpm: Int = 1_800,
+    val highStartRpm: Int = MeganeIiK9kTl4001Profile.PEAK_POWER_RPM,
     val zone: RpmSuitabilityZone = RpmSuitabilityZone.UNAVAILABLE,
 )
 
@@ -27,18 +26,14 @@ object RpmSuitabilityAdvisor {
         val rpm = (state.engineRpmPrecise ?: state.engineRpm.toDouble())
             .coerceAtLeast(0.0)
             .roundToInt()
-        val acceleratorLoad = (state.acceleratorPedalPercent ?: 0f) / 100f
-        val torqueLoad = (state.requestedEngineTorqueNm ?: 0)
-            .coerceAtLeast(0) / MeganeIiK9kTl4001Profile.MAX_ENGINE_TORQUE_NM
-        val load = max(acceleratorLoad.toDouble(), torqueLoad).coerceIn(0.0, 1.0)
-        val baseShiftStartRpm = (2_200.0 + 900.0 * load).roundToInt()
-        val shiftStartRpm = if (guidance.shiftDirection == ShiftDirection.UP) {
-            minOf(baseShiftStartRpm, rpm)
-        } else {
-            baseShiftStartRpm
-        }
-        // Peak-power RPM is a high-RPM cue for this diesel, not its rev limiter.
-        val highStartRpm = 4_000
+        val shiftStartRpm = guidance.upshiftStartRpm ?: GearRecommendationCalculator.upshiftStartRpm(
+            load = GearRecommendationCalculator.driverDemand(
+                state.acceleratorPedalPercent,
+                state.requestedEngineTorqueNm,
+            ) ?: 0.12,
+            currentGear = guidance.estimate.forwardGear,
+        )
+        val highStartRpm = MeganeIiK9kTl4001Profile.PEAK_POWER_RPM
         val zone = when {
             rpm >= highStartRpm -> RpmSuitabilityZone.HIGH
             rpm >= shiftStartRpm -> RpmSuitabilityZone.SHIFT_UP

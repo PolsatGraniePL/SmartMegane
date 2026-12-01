@@ -27,13 +27,23 @@ class RpmSuitabilityAdvisorTest {
     }
 
     @Test
-    fun marksAnActionableUpshiftAsYellowWithoutHighRpm() {
+    fun usesTheSameShiftThresholdAsGearGuidance() {
         val result = RpmSuitabilityAdvisor.calculate(
-            runningState,
-            GearGuidance(shiftDirection = ShiftDirection.UP),
+            runningState.copy(engineRpmPrecise = 1_950.0),
+            GearGuidance(upshiftStartRpm = 1_900),
         )
         assertEquals(RpmSuitabilityZone.SHIFT_UP, result.zone)
-        assertEquals(1_650, result.shiftStartRpm)
+        assertEquals(1_900, result.shiftStartRpm)
+    }
+
+    @Test
+    fun highestGearStaysGreenBelowHighRpm() {
+        val result = RpmSuitabilityAdvisor.calculate(
+            runningState.copy(engineRpmPrecise = 2_500.0),
+            GearGuidance(estimate = GearEstimate(forwardGear = 6)),
+        )
+        assertEquals(RpmSuitabilityZone.NORMAL, result.zone)
+        assertEquals(4_000, result.shiftStartRpm)
     }
 
     @Test

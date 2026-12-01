@@ -176,6 +176,9 @@ enum class VehicleIndicator(
     ),
 }
 
+val VehicleState.isFuelReserveEstimated: Boolean
+    get() = fuelLevelEstimatedLiters?.let { it in 0.0..FuelLevelEstimator.RESERVE_LITERS } == true
+
 fun VehicleState.isActive(indicator: VehicleIndicator): Boolean =
     when (indicator) {
         VehicleIndicator.STOP -> isStopWarningActive
@@ -189,10 +192,10 @@ fun VehicleState.isActive(indicator: VehicleIndicator): Boolean =
         VehicleIndicator.ENGINE -> isEngineWarningActive
         VehicleIndicator.ABS -> isAbsWarningActive
         VehicleIndicator.ESP -> isEspWarningActive || isEspAsrDisabled
-        VehicleIndicator.LOW_FUEL -> isLowFuelWarningActive
+        VehicleIndicator.LOW_FUEL -> isLowFuelWarningActive || isFuelReserveEstimated
         VehicleIndicator.GLOW_PLUG -> isGlowPlugActive
         VehicleIndicator.SEAT_BELT -> isDriverSeatBeltWarningActive
-        VehicleIndicator.WIPERS -> wiperMode != WiperMode.OFF
+        VehicleIndicator.WIPERS -> isWiperModeSignalAvailable && wiperMode != WiperMode.OFF
         VehicleIndicator.POSITION_LIGHTS -> arePositionLightsOn
         VehicleIndicator.LOW_BEAM -> areLowBeamLightsOn
         VehicleIndicator.HIGH_BEAM -> areHighBeamLightsOn

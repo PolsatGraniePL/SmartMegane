@@ -3,9 +3,9 @@ package pl.polsatgranie.smartmegane.domain.vehicle
 enum class AutoDisplayMode { VEHICLE, SPEED }
 
 class AutoDisplayAdvisor {
-    private companion object {
-        const val STATIONARY_KPH = 0.15
-        const val STOP_DISPLAY_DELAY_MS = 300L
+    companion object {
+        internal const val STATIONARY_KPH = 0.15
+        private const val STOP_DISPLAY_DELAY_MS = 300L
     }
 
     private var mode = AutoDisplayMode.VEHICLE

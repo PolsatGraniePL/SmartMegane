@@ -329,6 +329,37 @@ class GearAdvisorTest {
     }
 
     @Test
+    fun calmUpshiftCueStartsAround1900RpmAfterDwell() {
+        val advisor = GearAdvisor()
+        val third = input(
+            speedKph = 1_950.0 * 23.50 / 1_000.0,
+            engineRpm = 1_950.0,
+            acceleratorPercent = 15f,
+        )
+        var result = advisor.update(third, nowMs = 0L)
+        for (nowMs in 100L..1_200L step 100L) {
+            result = advisor.update(third, nowMs)
+        }
+
+        assertEquals(3, result.estimate.forwardGear)
+        assertTrue(result.upshiftStartRpm!! in 1_800..2_000)
+        assertEquals(4, result.preferredGear)
+        assertEquals(ShiftDirection.UP, result.shiftDirection)
+    }
+
+    @Test
+    fun firstGearAndHeavyAccelerationRaiseTheUpshiftThreshold() {
+        val lightDemand = 0.12
+        val firstGearThreshold = GearRecommendationCalculator.upshiftStartRpm(lightDemand, 1)
+        val thirdGearThreshold = GearRecommendationCalculator.upshiftStartRpm(lightDemand, 3)
+        val heavyDemandThreshold = GearRecommendationCalculator.upshiftStartRpm(0.90, 3)
+
+        assertTrue(thirdGearThreshold in 1_800..2_000)
+        assertTrue(firstGearThreshold > 2_000)
+        assertTrue(heavyDemandThreshold > firstGearThreshold)
+    }
+
+    @Test
     fun preferredGearAdvancesAfterHysteresisDuringSpeedIncrease() {
         val advisor = GearAdvisor()
         val secondAtTwenty = input(

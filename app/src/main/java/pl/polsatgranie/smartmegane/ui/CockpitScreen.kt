@@ -42,10 +42,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,8 +77,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
@@ -95,10 +89,10 @@ import pl.polsatgranie.smartmegane.domain.vehicle.GearGuidance
 import pl.polsatgranie.smartmegane.domain.vehicle.RpmSuitabilityState
 import pl.polsatgranie.smartmegane.domain.vehicle.RpmSuitabilityZone
 import pl.polsatgranie.smartmegane.domain.vehicle.AutoDisplayMode
+import pl.polsatgranie.smartmegane.domain.vehicle.AutoDisplayAdvisor
 import pl.polsatgranie.smartmegane.domain.vehicle.ShiftDirection
 import pl.polsatgranie.smartmegane.domain.vehicle.VehicleIndicator
 import pl.polsatgranie.smartmegane.domain.vehicle.VehicleState
-import pl.polsatgranie.smartmegane.domain.vehicle.FuelLevelEstimator
 import pl.polsatgranie.smartmegane.domain.vehicle.ParkingSlopeGuidance
 import pl.polsatgranie.smartmegane.domain.vehicle.ParkingSlopeLevel
 import pl.polsatgranie.smartmegane.domain.vehicle.WiperMode
@@ -111,6 +105,7 @@ import pl.polsatgranie.smartmegane.domain.phone.PhoneOrientation
 import pl.polsatgranie.smartmegane.domain.vehicle.hasCriticalWarning
 import pl.polsatgranie.smartmegane.domain.vehicle.hasNonCriticalWarning
 import pl.polsatgranie.smartmegane.domain.vehicle.isActive
+import pl.polsatgranie.smartmegane.domain.vehicle.isFuelReserveEstimated
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.time.LocalTime
@@ -239,7 +234,7 @@ fun CockpitScreen(
             leftTurnPulse = leftTurnPulse,
             rightTurnPulse = rightTurnPulse,
         )
-        RpmZoneWheel(
+        RpmZoneRail(
             state = rpmSuitability,
             gearGuidance = gearGuidance,
             showRpmValue = selectedTab == DashboardTab.VEHICLE,
@@ -403,10 +398,10 @@ private fun TopSignalStrip(
         modifier = Modifier
             .fillMaxWidth()
             .height((36f * uiScale).dp),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
     ) {
         val clockRoom = (46f * uiScale).dp
-        val signalWidth = (maxWidth - clockRoom).coerceAtLeast(0.dp)
+        val signalWidth = (maxWidth - clockRoom * 2).coerceAtLeast(0.dp)
         val signalScale = min(uiScale, signalWidth.value / (7f * 29f + 6f * 9f))
         SignalIcons(
             state = state,
@@ -839,23 +834,13 @@ private fun SpeedValueReadout(
     uiScale: Float,
     modifier: Modifier = Modifier,
 ) {
-    val displayedSpeed = state.speedKph
-        .takeIf { state.isSpeedSignalAvailable }
-        ?.let { speed ->
-            val precise = state.speedKphPrecise
-            if (speed == 0 && precise != null && precise > 0.15) {
-                String.format(Locale.getDefault(), "%.1f", precise)
-            } else {
-                speed.toString()
-            }
-        } ?: "—"
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier,
     ) {
         Text(
-            text = displayedSpeed,
+            text = speedReadoutText(state),
             style = TextStyle(
                 brush = Brush.verticalGradient(
                     listOf(
@@ -883,6 +868,15 @@ private fun SpeedValueReadout(
             },
         )
     }
+}
+
+internal fun speedReadoutText(state: VehicleState): String {
+    if (!state.isSpeedSignalAvailable) return "—"
+    val precise = state.speedKphPrecise
+    if (precise != null && precise > AutoDisplayAdvisor.STATIONARY_KPH && precise < 1.0) {
+        return "<1"
+    }
+    return state.speedKph.toString()
 }
 
 @Composable
@@ -1224,9 +1218,10 @@ private fun FuelReadout(
 ) {
     var editingFuel by rememberSaveable { mutableStateOf(false) }
     val estimatedLiters = state.fuelLevelEstimatedLiters
+    val reserveLabel = state.fuelReserveLabel
     val fuelTint = when {
+        reserveLabel != null -> Red
         estimatedLiters == null -> Muted
-        estimatedLiters <= FuelLevelEstimator.RESERVE_LITERS -> Red
         else -> Amber
     }
     val estimatedRangeKm = if (estimatedLiters != null &&
@@ -1249,9 +1244,11 @@ private fun FuelReadout(
             style = TextStyle(fontFeatureSettings = "tnum"),
         )
         Text(
-            text = estimatedLiters?.let { "Około ${formatOneDecimal(it)} l" }
-                ?: "Ustaw ilość paliwa po tankowaniu",
-            color = Muted,
+            text = reserveLabel?.let { label ->
+                estimatedLiters?.let { "$label · ${formatOneDecimal(it)} l" } ?: label
+            } ?: estimatedLiters?.let { "Około ${formatOneDecimal(it)} l" }
+                ?: "Ustaw położenie wskazówki",
+            color = if (reserveLabel == null) Muted else Amber,
             fontSize = (10f * uiScale).sp,
         )
         Spacer(Modifier.height((8f * uiScale).dp))
@@ -1303,7 +1300,8 @@ private fun FuelReadout(
         }
     }
     if (editingFuel) {
-        FuelLevelDialog(
+        FuelCalibrationDialog(
+            estimatedLiters = estimatedLiters,
             onDismiss = { editingFuel = false },
             onSetFuelLevel = {
                 onSetFuelLevel(it)
@@ -1311,53 +1309,6 @@ private fun FuelReadout(
             },
         )
     }
-}
-
-@Composable
-private fun FuelLevelDialog(
-    onDismiss: () -> Unit,
-    onSetFuelLevel: (Double) -> Unit,
-) {
-    var input by rememberSaveable { mutableStateOf("") }
-    val liters = input.trim().replace(',', '.').toDoubleOrNull()
-    val validLiters = liters?.takeIf { it in 0.0..FuelLevelEstimator.TANK_CAPACITY_LITERS }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Stan zbiornika") },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-            ) {
-                Text("Podaj ilość paliwa w zbiorniku. Szacunek uwzględnia zużycie podczas jazdy z podłączonym adapterem.")
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    label = { Text("Litry w zbiorniku (0–60)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { validLiters?.let(onSetFuelLevel) }),
-                    isError = input.isNotBlank() && validLiters == null,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                TextButton(onClick = { onSetFuelLevel(FuelLevelEstimator.TANK_CAPACITY_LITERS) }) {
-                    Text("Zatankowano do pełna")
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { validLiters?.let(onSetFuelLevel) },
-                enabled = validLiters != null,
-            ) {
-                Text("Zapisz")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Anuluj") } },
-    )
 }
 
 @Composable
@@ -1454,8 +1405,17 @@ private fun DiagnosticsReadout(
     val rawRows = remember(signalState) {
         signalState.values.entries.sortedBy { it.key }.map { (key, value) ->
             val timestamp = signalState.timestampsMs[key]
+            val displayValue = if (key == SignalDefinitions.engineStatusByte5Raw.id &&
+                value is SignalValue.Number
+            ) {
+                val raw = value.value.toInt()
+                val hex = raw.toString(16).uppercase(Locale.ROOT).padStart(2, '0')
+                "$raw (0x$hex)"
+            } else {
+                polishSignalValue(value)
+            }
             "${signalLabels[key] ?: "Nieznany sygnał"} [$key]" to
-                "${polishSignalValue(value)}${timestamp?.let { "  •  $it ms" } ?: ""}"
+                "$displayValue${timestamp?.let { "  •  $it ms" } ?: ""}"
         }
     }
     Column(
@@ -2798,6 +2758,9 @@ private fun WarningTray(
                                 indicator = indicator,
                                 wiperMode = state.wiperMode,
                                 uiScale = uiScale,
+                                description = if (indicator == VehicleIndicator.LOW_FUEL) {
+                                    state.fuelReserveLabel ?: indicator.description
+                                } else indicator.description,
                             )
                         }
                     }
@@ -2812,6 +2775,7 @@ private fun WarningIcon(
     indicator: VehicleIndicator,
     wiperMode: WiperMode,
     uiScale: Float,
+    description: String,
 ) {
     val tint = when {
         indicator == VehicleIndicator.WIPERS ||
@@ -2859,6 +2823,7 @@ private fun WarningIcon(
                 indicator = indicator,
                 tint = tint,
                 modifier = Modifier.size((21f * uiScale).dp),
+                description = description,
             )
         }
     }
@@ -2997,6 +2962,7 @@ private fun BottomTelemetry(
     showPreciseValues: Boolean,
     uiScale: Float,
 ) {
+    val reserveLabel = state.fuelReserveLabel
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -3028,9 +2994,7 @@ private fun BottomTelemetry(
         ) {
             TelemetryLevelBar(
                 progress = state.fuelLevelEstimatedPercent?.div(100f),
-                tint = if (
-                    state.fuelLevelEstimatedLiters?.let { it <= FuelLevelEstimator.RESERVE_LITERS } == true
-                ) Red else Amber,
+                tint = if (reserveLabel == null) Amber else Red,
                 label = if (showPreciseValues) {
                     state.fuelLevelEstimatedLiters?.let { "≈${it.roundToInt()} l" } ?: "—"
                 } else null,
@@ -3039,8 +3003,13 @@ private fun BottomTelemetry(
             Spacer(Modifier.width((7f * uiScale).dp))
             IndicatorSymbol(
                 VehicleIndicator.LOW_FUEL,
-                if (state.fuelLevelEstimatedLiters == null) Muted else Amber,
+                when {
+                    reserveLabel != null -> Amber
+                    state.fuelLevelEstimatedLiters != null -> Muted
+                    else -> Muted.copy(alpha = 0.65f)
+                },
                 Modifier.size((17f * uiScale).dp),
+                description = "Poziom paliwa",
             )
             Spacer(Modifier.width((20f * uiScale).dp))
             UsbStatusDot(
@@ -3067,6 +3036,13 @@ private fun BottomTelemetry(
         }
     }
 }
+
+private val VehicleState.fuelReserveLabel: String?
+    get() = when {
+        isLowFuelWarningActive -> "Rezerwa paliwa"
+        isFuelReserveEstimated -> "Szacowana rezerwa"
+        else -> null
+    }
 
 @Composable
 private fun TelemetryText(text: String, uiScale: Float, modifier: Modifier = Modifier) {
@@ -3264,7 +3240,7 @@ private fun GearReadout(
 }
 
 @Composable
-private fun RpmZoneWheel(
+private fun RpmZoneRail(
     state: RpmSuitabilityState,
     gearGuidance: GearGuidance,
     showRpmValue: Boolean,
@@ -3272,22 +3248,17 @@ private fun RpmZoneWheel(
     modifier: Modifier = Modifier,
 ) {
     val rpmAvailable = state.zone != RpmSuitabilityZone.UNAVAILABLE
+    val maximumRpm = 5_000
     val animatedRpm by animateFloatAsState(
-        targetValue = state.currentRpm.coerceAtMost(5_000).toFloat(),
+        targetValue = state.currentRpm.coerceIn(0, maximumRpm).toFloat(),
         animationSpec = tween(80),
-        label = "rpmWheelRotation",
+        label = "rpmTapePosition",
     )
     val animatedShiftStart by animateFloatAsState(
         targetValue = state.shiftStartRpm.toFloat(),
         animationSpec = tween(100),
         label = "rpmShiftBand",
     )
-    val zoneTint = when (state.zone) {
-        RpmSuitabilityZone.NORMAL -> Green
-        RpmSuitabilityZone.SHIFT_UP -> Amber
-        RpmSuitabilityZone.HIGH -> Red
-        RpmSuitabilityZone.UNAVAILABLE -> Muted
-    }
     Box(modifier) {
         Canvas(
             Modifier.fillMaxSize().semantics {
@@ -3298,72 +3269,84 @@ private fun RpmZoneWheel(
                 }
             },
         ) {
-            val radius = size.height * 0.55f
-            val rimX = size.width - (9f * uiScale).dp.toPx()
-            val pivot = Offset(rimX - radius, size.height / 2f)
-            val topLeft = pivot - Offset(radius, radius)
-            val diameter = Size(radius * 2f, radius * 2f)
-            val bandWidth = (9f * uiScale).dp.toPx()
-            fun angleForRpm(rpm: Float): Float = (animatedRpm - rpm) * 0.016f
+            val trackRight = size.width - 5.dp.toPx()
+            val centerY = size.height / 2f
+            val pixelsPerRpm = size.height / 2_550f
+            fun yForRpm(rpm: Float): Float = centerY + (animatedRpm - rpm) * pixelsPerRpm
+
             fun drawBand(lowRpm: Float, highRpm: Float, tint: Color) {
-                val startAngle = angleForRpm(highRpm)
-                drawArc(
-                    color = tint,
-                    startAngle = startAngle,
-                    sweepAngle = angleForRpm(lowRpm) - startAngle,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = diameter,
-                    style = Stroke(bandWidth),
-                )
+                val top = yForRpm(highRpm).coerceAtLeast(0f)
+                val bottom = yForRpm(lowRpm).coerceAtMost(size.height)
+                if (bottom > top) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            listOf(tint.copy(alpha = 0.72f), tint, tint.copy(alpha = 0.70f)),
+                            endX = trackRight,
+                        ),
+                        topLeft = Offset(0f, top),
+                        size = Size(trackRight, bottom - top),
+                    )
+                }
             }
 
-            clipRect {
-                drawArc(
+            clipRect(right = trackRight) {
+                drawRect(
                     color = Muted.copy(alpha = 0.12f),
-                    startAngle = -45f,
-                    sweepAngle = 90f,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = diameter,
-                    style = Stroke(bandWidth),
+                    size = Size(trackRight, size.height),
                 )
                 if (rpmAvailable) {
-                    drawBand(0f, animatedShiftStart, Green.copy(alpha = 0.63f))
-                    drawBand(
-                        animatedShiftStart,
-                        state.highStartRpm.toFloat(),
-                        Amber.copy(alpha = 0.72f),
+                    val highStart = state.highStartRpm.toFloat()
+                    drawBand(0f, animatedShiftStart, Color(0xFF3F936D))
+                    drawBand(animatedShiftStart, highStart, Color(0xFFB99B59))
+                    drawBand(highStart, maximumRpm.toFloat(), Color(0xFFA63C47))
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.32f),
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.07f),
+                                Color.Black.copy(alpha = 0.22f),
+                            ),
+                            endX = trackRight,
+                        ),
+                        size = Size(trackRight, size.height),
                     )
-                    drawBand(state.highStartRpm.toFloat(), 5_000f, Red.copy(alpha = 0.74f))
-                    for (rpm in 0..5_000 step 250) {
-                        val major = rpm % 1_000 == 0
-                        val tickEndX = rimX + bandWidth * (if (major) 0.5f else 0.12f)
-                        rotate(angleForRpm(rpm.toFloat()), pivot) {
+                    for (rpm in 0..maximumRpm step 100) {
+                        val y = yForRpm(rpm.toFloat())
+                        if (y in 0f..size.height) {
+                            val major = rpm % 500 == 0
+                            val inset = trackRight * if (major) 0.18f else 0.31f
                             drawLine(
-                                color = CanvasBlack.copy(alpha = if (major) 0.70f else 0.42f),
-                                start = Offset(rimX - bandWidth / 2f, pivot.y),
-                                end = Offset(tickEndX, pivot.y),
-                                strokeWidth = (if (major) 1.3f else 0.8f).dp.toPx(),
+                                color = Color.Black.copy(alpha = if (major) 0.42f else 0.22f),
+                                start = Offset(inset, y),
+                                end = Offset(trackRight - inset, y),
+                                strokeWidth = (if (major) 1.5f else 0.7f).dp.toPx(),
+                                cap = StrokeCap.Round,
                             )
                         }
                     }
                 }
-                drawLine(
-                    color = CanvasBlack,
-                    start = Offset(rimX - bandWidth * 0.75f, pivot.y),
-                    end = Offset(size.width, pivot.y),
-                    strokeWidth = (6f * uiScale).dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = zoneTint.copy(alpha = if (rpmAvailable) 1f else 0.42f),
-                    start = Offset(rimX - bandWidth * 0.6f, pivot.y),
-                    end = Offset(size.width - (2f * uiScale).dp.toPx(), pivot.y),
-                    strokeWidth = (2.5f * uiScale).dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
             }
+            drawLine(
+                color = Color.Black.copy(alpha = 0.65f),
+                start = Offset(0f, centerY),
+                end = Offset(trackRight + 2.dp.toPx(), centerY),
+                strokeWidth = 8.dp.toPx(),
+                cap = StrokeCap.Square,
+            )
+            drawLine(
+                color = Color.White.copy(alpha = if (rpmAvailable) 0.94f else 0.36f),
+                start = Offset(0f, centerY),
+                end = Offset(trackRight + 1.dp.toPx(), centerY),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Square,
+            )
+            drawLine(
+                color = Color.White.copy(alpha = 0.10f),
+                start = Offset(size.width - 1.dp.toPx(), 0f),
+                end = Offset(size.width - 1.dp.toPx(), size.height),
+                strokeWidth = 1.dp.toPx(),
+            )
         }
         GearReadout(
             guidance = gearGuidance,

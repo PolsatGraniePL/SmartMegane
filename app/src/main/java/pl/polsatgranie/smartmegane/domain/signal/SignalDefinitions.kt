@@ -141,7 +141,7 @@ object SignalDefinitions {
         key("trip.fuel_used_since_start_l", "Paliwo od uruchomienia")
     val engineThermalFrameStatusRaw =
         key("engine.thermal_frame_status_raw", "Status ramki temperatury/paliwa")
-    val engineStatusByte5Raw = key("engine.status_b5_raw", "Bajt 5 ramki 551 (raw)")
+    val engineStatusByte5Raw = key("engine.status_b5_raw", "551 b5 · kandydat poziomu paliwa")
     val exteriorLightsPresent =
         key("lights.exterior_aggregate", "Zbiorczy stan świateł zewnętrznych")
     val parkingBrake = key("brake.parking", "Hamulec ręczny")

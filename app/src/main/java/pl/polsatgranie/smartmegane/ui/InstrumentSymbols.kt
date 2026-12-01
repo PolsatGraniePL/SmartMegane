@@ -27,6 +27,7 @@ internal fun IndicatorSymbol(
     indicator: VehicleIndicator,
     tint: Color,
     modifier: Modifier = Modifier,
+    description: String = indicator.description,
 ) {
     val pathData = mdiPathData[indicator]
     val path = remember(pathData) {
@@ -34,7 +35,7 @@ internal fun IndicatorSymbol(
     }
     Canvas(
         modifier = modifier.semantics {
-            contentDescription = indicator.description
+            contentDescription = description
         },
     ) {
         if (indicator == VehicleIndicator.STOP) {

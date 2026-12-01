@@ -7,10 +7,22 @@ class FuelLevelEstimator(initialLiters: Double?) {
     companion object {
         const val TANK_CAPACITY_LITERS = 60.0
         const val RESERVE_LITERS = 6.0
+        val RESERVE_GAUGE_POSITION = (RESERVE_LITERS / TANK_CAPACITY_LITERS).toFloat()
         private const val LITERS_PER_COUNT = 1.0 / 12_500.0
         private const val COUNTER_CYCLE_LITERS = 256 * LITERS_PER_COUNT
         private const val MAX_SAMPLE_GAP_MS = 500L
         private const val MAX_CONSUMPTION_LITERS_PER_HOUR = 60.0
+
+        /** Converts the position on the approximate empty-to-full scale into fuel remaining. */
+        fun litersForGaugePosition(position: Float): Double {
+            require(position.isFinite())
+            return (position.coerceIn(0f, 1f) * TANK_CAPACITY_LITERS.toFloat()).toDouble()
+        }
+
+        fun gaugePositionForLiters(liters: Double): Float {
+            require(liters.isFinite())
+            return (liters.coerceIn(0.0, TANK_CAPACITY_LITERS) / TANK_CAPACITY_LITERS).toFloat()
+        }
     }
 
     var remainingLiters: Double? = initialLiters?.takeIf { it in 0.0..TANK_CAPACITY_LITERS }
